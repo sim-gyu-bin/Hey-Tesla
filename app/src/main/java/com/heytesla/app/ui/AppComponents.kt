@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -42,6 +43,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.heytesla.app.DiagnosticState
 
@@ -54,6 +56,7 @@ internal enum class AppSymbol {
     INFO,
     SETTINGS,
     POWER,
+    CHEVRON,
 }
 
 @Composable
@@ -77,19 +80,20 @@ internal fun StatusBadge(label: String, color: Color, modifier: Modifier = Modif
 }
 
 @Composable
-internal fun SectionHeader(title: String) {
-    Text(title, Modifier.padding(top = 24.dp, bottom = 10.dp).semantics { heading() },
+internal fun SectionHeader(title: String, topSpacing: Dp = 24.dp) {
+    Text(title, Modifier.padding(top = topSpacing, bottom = 10.dp).semantics { heading() },
         style = MaterialTheme.typography.titleMedium)
 }
 
 @Composable
-internal fun RelayDivider(start: Int = 70) {
-    HorizontalDivider(Modifier.padding(start = start.dp, end = 14.dp), thickness = 0.75.dp, color = Hairline)
+internal fun RelayDivider(modifier: Modifier = Modifier, start: Int = 70, end: Int = 14) {
+    HorizontalDivider(modifier.padding(start = start.dp, end = end.dp), thickness = 0.75.dp, color = Hairline)
 }
 
 @Composable
-internal fun AppIcon(symbol: AppSymbol, label: String? = null) {
-    Icon(symbol.vector, contentDescription = label)
+internal fun AppIcon(symbol: AppSymbol, modifier: Modifier = Modifier, label: String? = null,
+    tint: Color = androidx.compose.material3.LocalContentColor.current) {
+    Icon(symbol.vector, contentDescription = label, modifier = modifier, tint = tint)
 }
 
 @Composable
@@ -244,6 +248,7 @@ internal fun AppDisclosure(
         TextButton(
             onClick = onToggle,
             modifier = Modifier.heightIn(min = 48.dp),
+            contentPadding = PaddingValues(0.dp),
         ) {
             Text(if (expanded) collapseLabel else expandLabel)
         }
@@ -261,6 +266,7 @@ private val AppSymbol.vector: ImageVector
         AppSymbol.INFO -> AppSymbols.Info
         AppSymbol.SETTINGS -> AppSymbols.Settings
         AppSymbol.POWER -> AppSymbols.Power
+        AppSymbol.CHEVRON -> AppSymbols.Chevron
     }
 
 private object AppSymbols {

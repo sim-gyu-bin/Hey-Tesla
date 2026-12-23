@@ -3,13 +3,17 @@ package com.heytesla.app.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -71,14 +75,15 @@ internal fun HeyTeslaApp(
 
     HeyTeslaTheme {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+            AppFrame {
                 if (destination != Destination.HOME) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = 58.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 58.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        TextButton(onClick = { back() }, modifier = Modifier.heightIn(min = 48.dp)) {
+                        TextButton(onClick = { back() }, modifier = Modifier.heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(start = 0.dp, end = 12.dp)) {
                             Text("뒤로", color = SecondaryText)
                         }
                         Text(
@@ -92,7 +97,8 @@ internal fun HeyTeslaApp(
                             modifier = Modifier.weight(1f).semantics { heading() },
                         )
                         if (destination != Destination.SETTINGS) {
-                            TextButton(onClick = { navigate(Destination.HOME) }, modifier = Modifier.heightIn(min = 48.dp)) {
+                            TextButton(onClick = { navigate(Destination.HOME) }, modifier = Modifier.heightIn(min = 48.dp),
+                                contentPadding = PaddingValues(start = 12.dp, end = 0.dp)) {
                                 Text("홈", color = SecondaryText)
                             }
                         }
@@ -102,7 +108,7 @@ internal fun HeyTeslaApp(
                     Text(
                         "연결·오디오 자원 정리 불명 · 새 작업 차단 · 앱 프로세스 재시작 필요",
                         color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(vertical = 8.dp),
                     )
                 }
                 Box(Modifier.weight(1f)) {
@@ -139,6 +145,14 @@ internal fun HeyTeslaApp(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AppFrame(content: @Composable ColumnScope.() -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
+        val gutter = if (maxWidth < 340.dp) 16.dp else 20.dp
+        Column(Modifier.widthIn(max = 600.dp).fillMaxSize().padding(horizontal = gutter), content = content)
     }
 }
 

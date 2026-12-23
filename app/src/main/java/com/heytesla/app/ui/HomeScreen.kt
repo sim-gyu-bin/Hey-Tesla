@@ -1,8 +1,13 @@
 package com.heytesla.app.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Column
@@ -12,12 +17,15 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -25,9 +33,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.error
@@ -40,8 +51,10 @@ import com.heytesla.app.DiagnosticState
 import com.heytesla.app.speech.SpeechTrialState
 import com.heytesla.app.speech.product.ProductVoiceTranscriptRecord
 import com.heytesla.app.vehicle.key.VehicleVinStatus
-import java.text.DateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 @Composable
 internal fun HomeScreen(
@@ -68,7 +81,7 @@ internal fun HomeScreen(
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally) {
-        Column(Modifier.widthIn(max = 600.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        Column(Modifier.fillMaxWidth().padding(vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             HomeHeader(
                 if (state.vehicleVin.status == VehicleVinStatus.READY) state.vehicleVin.maskedVin ?: "VIN 확인 필요"
@@ -94,9 +107,9 @@ internal fun HomeScreen(
                     }
                 }
             }
-            VehicleRelayHero(relay)
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                VehicleRelayHero(relay)
                 Text(status, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center,
                     color = if (hasServiceError) Coral else PrimaryText,
                     modifier = Modifier.semantics {
@@ -117,14 +130,14 @@ internal fun HomeScreen(
                         color = AppWarningColor, textAlign = TextAlign.Center)
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp),
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 CircularQuickAction(if (state.bleDetectionEnabled) "서비스 끄기" else "서비스 켜기",
                     AppSymbol.POWER, Modifier.weight(1f), checked = state.bleDetectionEnabled,
                     enabled = state.bleDetectionEnabled || startBlocked == null,
                     onClick = { onSetServiceEnabled(!state.bleDetectionEnabled) })
-                CircularQuickAction("서비스 설정", AppSymbol.SETTINGS, Modifier.weight(1f), onClick = onOpenSettings)
-                CircularQuickAction("개발자 진단 보기", AppSymbol.DIAGNOSTICS, Modifier.weight(1f), onClick = onOpenDiagnostics)
+                CircularQuickAction("설정", AppSymbol.SETTINGS, Modifier.weight(1f), onClick = onOpenSettings)
+                CircularQuickAction("개발자 진단", AppSymbol.DIAGNOSTICS, Modifier.weight(1f), onClick = onOpenDiagnostics)
             }
             RelayPipeline(relay)
             RecentProductVoiceResults(state)
@@ -136,117 +149,208 @@ internal fun HomeScreen(
 private fun HomeHeader(vehicleId: String, status: String, statusColor: androidx.compose.ui.graphics.Color,
     onOpenSettings: () -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val compact = maxWidth.value / LocalDensity.current.fontScale < 340f
+        val compact = maxWidth.value / LocalDensity.current.fontScale < 330f
         Column {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Hey Tesla", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
-                    Text("Model Y 주니퍼 · $vehicleId", style = MaterialTheme.typography.bodySmall, color = SecondaryText)
-                }
+                Text("Hey Tesla", Modifier.weight(1f).semantics { heading() },
+                    style = MaterialTheme.typography.headlineLarge)
                 if (!compact) StatusBadge(status, statusColor, Modifier.widthIn(max = 146.dp))
-                IconButton(onClick = onOpenSettings) { AppIcon(AppSymbol.SETTINGS, "설정") }
+                Box(
+                    Modifier.size(48.dp).clickable(role = Role.Button, onClick = onOpenSettings)
+                        .semantics { contentDescription = "설정" },
+                    contentAlignment = Alignment.CenterEnd,
+                ) { AppIcon(AppSymbol.SETTINGS) }
             }
+            Text("Model Y 주니퍼 · $vehicleId", style = MaterialTheme.typography.bodySmall, color = SecondaryText)
             if (compact) StatusBadge(status, statusColor, Modifier.padding(top = 8.dp).align(Alignment.End))
         }
     }
 }
 
-/** 복원된 결과는 표시만 한다. 이 영역에는 음성·차량 실행 콜백을 전달하지 않는다. */
+/** 복원된 결과는 표시만 한다. 음성·차량 실행 콜백을 전달하지 않는다. */
 @Composable
 private fun RecentProductVoiceResults(state: DiagnosticState) {
     var expanded by rememberSaveable { mutableStateOf(false) }
+    // 원문과 선택 항목은 저장 가능한 Compose 상태에 넣지 않는다.
+    var selected by remember { mutableStateOf<ProductVoiceTranscriptRecord?>(null) }
+    val records = state.productVoiceResults
+    val count = minOf(records.size, 5)
+    val showAll = expanded && count > 3
+    val visibleCount = if (showAll) count else minOf(count, 3)
+    val detail = selected?.let { records.firstOrNull { record -> record == it } }
+    LaunchedEffect(selected, detail) {
+        if (detail == null) selected = null
+    }
+    LaunchedEffect(count > 3) {
+        if (count <= 3) expanded = false
+    }
+    val zone = ZoneId.systemDefault()
+    val today = LocalDate.now(zone)
+    val hasNotice = state.productVoiceResultsLoading ||
+        state.productVoiceResultsReadFailure != null || state.productTranscriptWriteFailure != null || count == 0
     Column {
-        SectionHeader("최근 음성 결과")
+        SectionHeader("최근 음성 결과", topSpacing = 12.dp)
         RelayPanel {
-            Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (state.productVoiceResultsLoading) {
-                    Text("저장된 음성 결과를 불러오는 중이에요.",
-                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                } else if (state.productVoiceResults.isEmpty() && state.productVoiceResultsReadFailure == null) {
-                    Text("아직 음성 결과가 없어요.", style = MaterialTheme.typography.bodyLarge, color = SecondaryText)
+            if (hasNotice) {
+                VoiceResultNotices(state)
+                if (count > 0) RelayDivider(start = 18)
+            }
+            for (index in 0 until visibleCount) {
+                if (index != 0) RelayDivider(start = 18)
+                val record = records[index]
+                ProductVoiceResultRow(record, zone, today, onOpen = { selected = record })
+            }
+            if (count > 3) {
+                RelayDivider(start = 18)
+                TextButton(
+                    onClick = { expanded = !showAll },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
+                ) {
+                    Text(if (showAll) "3건만 보기" else "전체 ${count}건 보기", color = CoolBlue)
                 }
-                state.productVoiceResultsReadFailure?.let { failure ->
-                    Text(
-                        when (failure) {
-                            "LIMIT_REACHED" -> "음성 결과 읽기 실패 · 보관 용량 한도로 이전 결과를 불러오지 못했어요."
-                            "INVALID_RECORD" -> "음성 결과 읽기 실패 · 일부 보관 파일을 확인할 수 없어요."
-                            else -> "음성 결과 읽기 실패 · 이전 결과를 불러오지 못했어요."
-                        },
-                        color = Coral, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                    )
-                }
-                state.productTranscriptWriteFailure?.let { failure ->
-                    Text(
-                        "음성 결과 저장 실패 · 이번 실행에서 일부 결과를 보관하지 못했어요. " +
-                            when (failure) {
-                                "LIMIT_REACHED" -> "보관 용량 한도에 도달했어요. 기존 파일은 자동 삭제하지 않아요."
-                                "QUEUE_FULL" -> "저장 대기열 한도로 누락된 결과가 있어요."
-                                "INVALID_RECORD" -> "보관 항목을 확인하지 못했어요."
-                                else -> "파일 보관 중 오류가 있었어요."
-                            } + " 일부 결과는 앱 종료 후 남지 않을 수 있어요.",
-                        color = Coral, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                    )
-                }
-                state.productVoiceResults.firstOrNull()?.let { latest ->
-                    ProductVoiceResult(latest, showReason = expanded)
-                    AppDisclosure(
-                        expanded = expanded,
-                        expandLabel = "최근 결과 더 보기",
-                        collapseLabel = "최근 결과 접기",
-                        onToggle = { expanded = !expanded },
-                    ) {
-                        for (index in 1 until minOf(5, state.productVoiceResults.size)) {
-                            RelayDivider(start = 12)
-                            ProductVoiceResult(state.productVoiceResults[index], showReason = true)
-                        }
-                        Text("이번 실행 파일 저장 ${state.productTranscriptSavedCount}건",
-                            style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
+            }
+        }
+    }
+    if (detail != null) ProductVoiceResultSheet(detail, zone, state.productTranscriptSavedCount) { selected = null }
+}
+
+@Composable
+private fun VoiceResultNotices(state: DiagnosticState) {
+    Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (state.productVoiceResultsLoading) {
+            Text("저장된 음성 결과를 불러오는 중이에요.",
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        } else if (state.productVoiceResults.isEmpty() && state.productVoiceResultsReadFailure == null) {
+            Text("아직 음성 결과가 없어요.", style = MaterialTheme.typography.bodyLarge, color = SecondaryText)
+        }
+        state.productVoiceResultsReadFailure?.let { failure ->
+            Text(
+                when (failure) {
+                    "LIMIT_REACHED" -> "음성 결과 읽기 실패 · 보관 용량 한도로 이전 결과를 불러오지 못했어요."
+                    "INVALID_RECORD" -> "음성 결과 읽기 실패 · 일부 보관 파일을 확인할 수 없어요."
+                    else -> "음성 결과 읽기 실패 · 이전 결과를 불러오지 못했어요."
+                },
+                color = Coral, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+        state.productTranscriptWriteFailure?.let { failure ->
+            Text(
+                "음성 결과 저장 실패 · 이번 실행에서 일부 결과를 보관하지 못했어요. " +
+                    when (failure) {
+                        "LIMIT_REACHED" -> "보관 용량 한도에 도달했어요. 기존 파일은 자동 삭제하지 않아요."
+                        "QUEUE_FULL" -> "저장 대기열 한도로 누락된 결과가 있어요."
+                        "INVALID_RECORD" -> "보관 항목을 확인하지 못했어요."
+                        else -> "파일 보관 중 오류가 있었어요."
+                    } + " 일부 결과는 앱 종료 후 남지 않을 수 있어요.",
+                color = Coral, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+    }
+}
+
+private enum class VoiceResultVerdict(val short: String, val explanation: String, val tint: Color) {
+    ACCEPTED("문장 인정 · 실행 별개", "명령 문장 인정 · 차량 실행 결과 아님", CoolBlue),
+    GRAMMAR_NO_MATCH("명령 불일치", "명령 불일치", SecondaryText),
+    EMPTY("빈 결과", "빈 인식 결과 · 명령 불일치", SecondaryText),
+    SEALED("회차 중단", "음성 회차 중단 · 명령 실행 허가 아님", Coral),
+    FAILURE("처리 실패", "음성 처리 실패 · 명령 실행 허가 아님", Coral),
+    UNKNOWN("확인 안 됨", "인식 판정 확인 안 됨", SecondaryText),
+}
+
+private fun ProductVoiceTranscriptRecord.verdict() = when (diagnostic.outcome) {
+    "ACCEPTED" -> VoiceResultVerdict.ACCEPTED
+    "GRAMMAR_NO_MATCH" -> VoiceResultVerdict.GRAMMAR_NO_MATCH
+    "EMPTY" -> VoiceResultVerdict.EMPTY
+    "SEALED" -> VoiceResultVerdict.SEALED
+    "FAILURE" -> VoiceResultVerdict.FAILURE
+    else -> VoiceResultVerdict.UNKNOWN
+}
+
+private fun ProductVoiceTranscriptRecord.displayText(): String {
+    val original = text
+    return when {
+        original == null && reason == "PRODUCT_VOICE_UTTERANCE_TRUNCATED" -> "인식 전 발화 잘림 · 원문 없음"
+        original == null -> "인식 원문 없음 · 종료 결과만 보관"
+        original.isEmpty() -> "(빈 인식 결과)"
+        else -> original
+    }
+}
+
+private val voiceResultClock = DateTimeFormatter.ofPattern("HH:mm")
+private val voiceResultDayClock = DateTimeFormatter.ofPattern("M/d HH:mm")
+private val voiceResultFullClock = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+
+@Composable
+private fun ProductVoiceResultRow(
+    record: ProductVoiceTranscriptRecord,
+    zone: ZoneId,
+    today: LocalDate,
+    onOpen: () -> Unit,
+) {
+    val verdict = record.verdict()
+    val time = remember(record.wallTimeMs, zone, today) {
+        val value = Instant.ofEpochMilli(record.wallTimeMs).atZone(zone)
+        (if (value.toLocalDate() == today) voiceResultClock else voiceResultDayClock).format(value)
+    }
+    Column(
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(role = Role.Button, onClick = onOpen)
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(record.displayText(), style = MaterialTheme.typography.bodyLarge, color = PrimaryText,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            StatusBadge(verdict.short, verdict.tint, Modifier.align(Alignment.CenterVertically).padding(end = 8.dp))
+            Row(Modifier.align(Alignment.CenterVertically),
+                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(time, style = MaterialTheme.typography.bodySmall, color = SecondaryText)
+                AppIcon(AppSymbol.CHEVRON, modifier = Modifier.size(16.dp), tint = SecondaryText)
             }
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ProductVoiceResult(record: ProductVoiceTranscriptRecord, showReason: Boolean) {
-    val timestamp = remember(record.wallTimeMs) {
-        DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM).format(Date(record.wallTimeMs))
+private fun ProductVoiceResultSheet(
+    record: ProductVoiceTranscriptRecord,
+    zone: ZoneId,
+    savedCount: Int,
+    dismiss: () -> Unit,
+) {
+    val verdict = record.verdict()
+    val fullTimestamp = remember(record.wallTimeMs, zone) {
+        voiceResultFullClock.format(Instant.ofEpochMilli(record.wallTimeMs).atZone(zone))
     }
-    val failed = record.diagnostic.outcome == "FAILURE" || record.diagnostic.outcome == "SEALED"
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ModalBottomSheet(
+        onDismissRequest = dismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = Carbon,
+        scrimColor = Color.Black.copy(alpha = .7f),
     ) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("시각: $timestamp", modifier = Modifier.padding(top = 5.dp),
-                style = MaterialTheme.typography.bodySmall, color = SecondaryText)
-            StatusBadge(
-                when (record.diagnostic.outcome) {
-                    "EMPTY" -> "빈 인식 결과 · 명령 불일치"
-                    "GRAMMAR_NO_MATCH" -> "명령 불일치"
-                    "ACCEPTED" -> "명령 문장 인정 · 차량 실행 결과 아님"
-                    "SEALED" -> "음성 회차 중단 · 명령 실행 허가 아님"
-                    "FAILURE" -> "음성 처리 실패 · 명령 실행 허가 아님"
-                    else -> "인식 판정 확인 안 됨"
-                },
-                color = if (failed) Coral else SecondaryText,
-            )
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding()
+                .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("음성 결과 상세", Modifier.weight(1f).semantics { heading() },
+                    style = MaterialTheme.typography.headlineSmall)
+                TextButton(onClick = dismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("닫기") }
+            }
+            StatusBadge(verdict.short, verdict.tint)
+            Text(verdict.explanation, style = MaterialTheme.typography.bodyMedium, color = SecondaryText)
+            Text("인식 원문", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+            Text(record.displayText(), style = MaterialTheme.typography.bodyLarge, color = PrimaryText)
+            RelayDivider(start = 0, end = 0)
+            DetailRow("시각", fullTimestamp)
+            DetailRow("사유 코드", record.reason ?: "사유 기록 없음", technical = true)
+            DetailRow("이번 실행 파일 저장", "${savedCount}건")
         }
-        Text(
-            when {
-                record.text == null && record.reason == "PRODUCT_VOICE_UTTERANCE_TRUNCATED" ->
-                    "인식 전 발화 잘림 · 원문 없음"
-                record.text == null -> "인식 원문 없음 · 종료 결과만 보관"
-                record.text.isEmpty() -> "인식 원문: (빈 결과)"
-                else -> record.text
-            },
-            style = MaterialTheme.typography.bodyLarge,
-        )
-        if (showReason) Text("사유: ${record.reason ?: "사유 기록 없음"}",
-            style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
