@@ -97,6 +97,9 @@ internal class VehicleVinUiTestHost(
     }
 
 
+    var diagnosticsExitCount = 0
+        private set
+
     fun invalidate() { revision.value += 1 }
 
     private fun createActions(): AppActions = AppActions(
@@ -122,6 +125,7 @@ internal class VehicleVinUiTestHost(
             cancelTeslaKey = { runtime.cancelTeslaKey() },
             teslaKeyBlockedReason = { foreignBlocked ?: runtime.teslaKeyBlockedReason() },
             leaveDiagnostics = {
+                diagnosticsExitCount++
                 supportProbe.cancel()
                 runtime.cancelTeslaKey("DIAGNOSTICS_HIDDEN")
             },

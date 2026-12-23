@@ -1,7 +1,15 @@
 package com.heytesla.app.ui
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -9,7 +17,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -20,12 +30,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import com.heytesla.app.DiagnosticState
 
 internal enum class AppSymbol {
     VEHICLE,
@@ -34,6 +52,74 @@ internal enum class AppSymbol {
     DIAGNOSTICS,
     BLUETOOTH,
     INFO,
+    SETTINGS,
+    POWER,
+}
+
+@Composable
+internal fun RelayPanel(
+    modifier: Modifier = Modifier,
+    border: Color = Hairline,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp), color = Carbon,
+        border = BorderStroke(0.75.dp, border)) { Column(content = content) }
+}
+
+@Composable
+internal fun StatusBadge(label: String, color: Color, modifier: Modifier = Modifier) {
+    Row(modifier.background(color.copy(alpha = 0.12f), CircleShape)
+        .padding(horizontal = 10.dp, vertical = 5.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(7.dp).background(color, CircleShape))
+        Text(label, color = color, style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+@Composable
+internal fun SectionHeader(title: String) {
+    Text(title, Modifier.padding(top = 24.dp, bottom = 10.dp).semantics { heading() },
+        style = MaterialTheme.typography.titleMedium)
+}
+
+@Composable
+internal fun RelayDivider(start: Int = 70) {
+    HorizontalDivider(Modifier.padding(start = start.dp, end = 14.dp), thickness = 0.75.dp, color = Hairline)
+}
+
+@Composable
+internal fun AppIcon(symbol: AppSymbol, label: String? = null) {
+    Icon(symbol.vector, contentDescription = label)
+}
+
+@Composable
+internal fun CircularQuickAction(
+    label: String,
+    symbol: AppSymbol,
+    modifier: Modifier = Modifier,
+    checked: Boolean? = null,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val color = when {
+        !enabled -> SecondaryText
+        checked == true -> CoolBlue
+        else -> PrimaryText
+    }
+    val action = if (checked == null) Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+    else Modifier.toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = { onClick() })
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.size(56.dp).clip(CircleShape)
+            .background(if (checked == true) CoolBlue.copy(alpha = .14f) else Elevated)
+            .border(1.dp, if (checked == true) CoolBlue else Hairline, CircleShape)
+            .then(action).semantics { contentDescription = if (checked == null) label else "서비스 사용" },
+            contentAlignment = Alignment.Center) {
+            Icon(symbol.vector, contentDescription = null, tint = color)
+        }
+        Text(label, Modifier.clearAndSetSemantics {}, color = color, textAlign = TextAlign.Center,
+            style = MaterialTheme.typography.labelLarge)
+    }
 }
 
 @Composable
@@ -41,17 +127,12 @@ internal fun AppSection(
     title: String,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            text = title,
-            modifier = Modifier.semantics { heading() },
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onBackground,
-        )
-        content()
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+        RelayPanel {
+            Column(Modifier.fillMaxWidth().padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+        }
     }
 }
 
@@ -78,64 +159,73 @@ internal fun AppRow(
                 },
             )
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(vertical = 8.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Icon(
-            imageVector = symbol.vector,
-            contentDescription = null,
-            modifier = Modifier.size(24.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Box(Modifier.size(44.dp).background(Elevated, CircleShape), contentAlignment = Alignment.Center) {
+            Icon(symbol.vector, contentDescription = null, modifier = Modifier.size(22.dp), tint = SecondaryText)
+        }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge,
-                color = if (enabled) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = FontWeight.SemiBold,
+                color = if (enabled) PrimaryText else SecondaryText,
             )
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+                color = SecondaryText,
             )
         }
-        Text(
-            text = when (expanded) {
-                null -> "›"
-                true -> "▾"
-                false -> "▸"
-            },
-            modifier = Modifier.clearAndSetSemantics {},
-            style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Icon(AppSymbols.Chevron, contentDescription = null,
+            modifier = Modifier.size(18.dp).rotate(if (expanded == true) 90f else 0f), tint = SecondaryText)
     }
 }
 
 @Composable
-internal fun DetailRow(label: String, value: String) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp)
-            .semantics(mergeDescendants = true) {},
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-        verticalAlignment = Alignment.Top,
+internal fun DetailRow(label: String, value: String, technical: Boolean = false) {
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp).semantics(mergeDescendants = true) {},
     ) {
-        Text(
-            text = label,
-            modifier = Modifier.weight(0.42f),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text(
-            text = value,
-            modifier = Modifier.weight(0.58f),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
+        if (maxWidth.value / LocalDensity.current.fontScale < 360f) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                DetailText(label, secondary = true)
+                DetailText(value, secondary = false, technical = technical)
+            }
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                DetailText(label, secondary = true, modifier = Modifier.weight(0.42f))
+                DetailText(value, secondary = false, modifier = Modifier.weight(0.58f), technical = technical)
+            }
+        }
     }
+}
+
+@Composable
+private fun DetailText(text: String, secondary: Boolean, modifier: Modifier = Modifier, technical: Boolean = false) {
+    Text(text, modifier = modifier, style = MaterialTheme.typography.bodyMedium,
+        fontFamily = if (technical) FontFamily.Monospace else null,
+        color = if (secondary) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
+}
+
+/** 진행 중 권한 문제를 기술 상세에 숨기지 않는다. */
+@Composable
+internal fun ServicePermissionWarning(state: DiagnosticState) {
+    servicePermissionWarningText(state)?.let {
+        Text(it, style = MaterialTheme.typography.bodyMedium, color = AppWarningColor)
+    }
+}
+
+internal fun servicePermissionWarningText(state: DiagnosticState): String? {
+    val missing = buildList {
+        if (!state.bluetoothPermission || !state.bluetoothScanPermission) add("Bluetooth")
+        if (!state.locationPermission) add("정확한 위치")
+        if (!state.notificationPermission) add("알림")
+        if (state.productVoiceConsent && !state.microphonePermission) add("마이크")
+    }
+    return if (missing.isEmpty()) null else "확인이 필요한 권한: ${missing.joinToString(", ")}"
 }
 
 /** 접힌 상세 근거. 핵심 상태·행동은 접지 않고 보조 근거만 여기에 담는다. */
@@ -169,9 +259,26 @@ private val AppSymbol.vector: ImageVector
         AppSymbol.DIAGNOSTICS -> AppSymbols.Diagnostics
         AppSymbol.BLUETOOTH -> AppSymbols.Bluetooth
         AppSymbol.INFO -> AppSymbols.Info
+        AppSymbol.SETTINGS -> AppSymbols.Settings
+        AppSymbol.POWER -> AppSymbols.Power
     }
 
 private object AppSymbols {
+    val Chevron = vector("Chevron", autoMirror = true) { moveTo(9f, 5f); lineTo(16f, 12f); lineTo(9f, 19f) }
+    val Power = vector("Power") {
+        moveTo(12f, 2f); lineTo(12f, 12f)
+        moveTo(7f, 6f); curveTo(-.1f, 11f, 4f, 21f, 12f, 21f)
+        curveTo(20f, 21f, 24.1f, 11f, 17f, 6f)
+    }
+    val Settings = vector("Settings") {
+        moveTo(10f, 3f); lineTo(14f, 3f); lineTo(15f, 6f); lineTo(17f, 7f); lineTo(20f, 6.5f)
+        lineTo(22f, 10f); lineTo(20f, 12f); lineTo(22f, 14f); lineTo(20f, 17.5f); lineTo(17f, 17f)
+        lineTo(15f, 18f); lineTo(14f, 21f); lineTo(10f, 21f); lineTo(9f, 18f); lineTo(7f, 17f)
+        lineTo(4f, 17.5f); lineTo(2f, 14f); lineTo(4f, 12f); lineTo(2f, 10f); lineTo(4f, 6.5f)
+        lineTo(7f, 7f); lineTo(9f, 6f); close()
+        moveTo(15f, 12f); curveTo(15f, 8f, 9f, 8f, 9f, 12f)
+        curveTo(9f, 16f, 15f, 16f, 15f, 12f); close()
+    }
     val Vehicle = vector("Vehicle") {
         moveTo(3f, 13f)
         lineTo(5f, 7f)
@@ -253,13 +360,15 @@ private object AppSymbols {
     }
 }
 
-private fun vector(name: String, block: androidx.compose.ui.graphics.vector.PathBuilder.() -> Unit): ImageVector =
+private fun vector(name: String, autoMirror: Boolean = false,
+    block: androidx.compose.ui.graphics.vector.PathBuilder.() -> Unit): ImageVector =
     ImageVector.Builder(
         name = name,
         defaultWidth = 24.dp,
         defaultHeight = 24.dp,
         viewportWidth = 24f,
         viewportHeight = 24f,
+        autoMirror = autoMirror,
     ).apply {
         path(
             fill = SolidColor(Color.Transparent),

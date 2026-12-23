@@ -31,7 +31,7 @@ import com.heytesla.app.speech.SpeechProbeState
 import com.heytesla.app.speech.SpeechTrialState
 import com.heytesla.app.vehicle.key.TeslaKeyProbeState
 
-private enum class Destination { HOME, SETTINGS, DIAGNOSTICS, KEY_REGISTRATION }
+private enum class Destination { HOME, SETTINGS, DIAGNOSTICS, DIAGNOSTIC_JOB, KEY_REGISTRATION }
 
 @Composable
 internal fun HeyTeslaApp(
@@ -44,10 +44,11 @@ internal fun HeyTeslaApp(
     voiceResultsHomeRequest: Long = 0L,
 ) {
     var destination by rememberSaveable { mutableStateOf(Destination.HOME) }
+    var diagnosticJob by rememberSaveable { mutableStateOf<DiagnosticJob?>(null) }
 
     fun navigate(next: Destination) {
         if (destination == next) return
-        if (destination == Destination.DIAGNOSTICS || destination == Destination.KEY_REGISTRATION) {
+        if (destination == Destination.DIAGNOSTIC_JOB || destination == Destination.KEY_REGISTRATION) {
             actions.leaveDiagnostics()
         }
         destination = next
@@ -60,6 +61,7 @@ internal fun HeyTeslaApp(
     fun back() = navigate(
         when (destination) {
             Destination.DIAGNOSTICS -> Destination.SETTINGS
+            Destination.DIAGNOSTIC_JOB -> Destination.DIAGNOSTICS
             Destination.KEY_REGISTRATION -> Destination.SETTINGS
             else -> Destination.HOME
         },
@@ -70,39 +72,33 @@ internal fun HeyTeslaApp(
     HeyTeslaTheme {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp).heightIn(min = 64.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (destination != Destination.HOME) {
+                if (destination != Destination.HOME) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = 58.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         TextButton(onClick = { back() }, modifier = Modifier.heightIn(min = 48.dp)) {
-                            Text("뒤로")
+                            Text("뒤로", color = SecondaryText)
+                        }
+                        Text(
+                            text = when (destination) {
+                                Destination.HOME, Destination.SETTINGS -> "설정"
+                                Destination.DIAGNOSTICS -> "개발자 진단"
+                                Destination.DIAGNOSTIC_JOB -> requireNotNull(diagnosticJob).title
+                                Destination.KEY_REGISTRATION -> "차량 키 등록"
+                            },
+                            style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.weight(1f).semantics { heading() },
+                        )
+                        if (destination != Destination.SETTINGS) {
+                            TextButton(onClick = { navigate(Destination.HOME) }, modifier = Modifier.heightIn(min = 48.dp)) {
+                                Text("홈", color = SecondaryText)
+                            }
                         }
                     }
-                    Text(
-                        text = when (destination) {
-                            Destination.HOME -> "Hey Tesla"
-                            Destination.SETTINGS -> "설정"
-                            Destination.DIAGNOSTICS -> "개발자 진단"
-                            Destination.KEY_REGISTRATION -> "차량 키 등록"
-                        },
-                        style = MaterialTheme.typography.titleLarge,
-                        modifier = Modifier.weight(1f).semantics { heading() },
-                    )
-                    if (destination == Destination.HOME) {
-                        TextButton(
-                            onClick = { navigate(Destination.SETTINGS) },
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) { Text("설정") }
-                    } else if (destination == Destination.DIAGNOSTICS || destination == Destination.KEY_REGISTRATION) {
-                        TextButton(
-                            onClick = { navigate(Destination.HOME) },
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) { Text("홈") }
-                    }
                 }
-                if (productCleanupUncertain(state)) {
+                if (destination != Destination.HOME && productCleanupUncertain(state)) {
                     Text(
                         "연결·오디오 자원 정리 불명 · 새 작업 차단 · 앱 프로세스 재시작 필요",
                         color = MaterialTheme.colorScheme.error,
@@ -120,7 +116,6 @@ internal fun HeyTeslaApp(
                             onStopSession = actions.stopSession,
                             onSetServiceEnabled = actions.setVehicleServiceEnabled,
                             serviceBlockedReason = actions.vehicleServiceBlockedReason(),
-                            onSetProductVoiceConsent = actions.setProductVoiceConsent,
                         )
                         Destination.SETTINGS -> SettingsScreen(
                             state = state,
@@ -128,8 +123,13 @@ internal fun HeyTeslaApp(
                             onOpenDiagnostics = { navigate(Destination.DIAGNOSTICS) },
                             onOpenKeyRegistration = { navigate(Destination.KEY_REGISTRATION) },
                         )
-                        Destination.DIAGNOSTICS -> DiagnosticsScreen(
+                        Destination.DIAGNOSTICS, Destination.DIAGNOSTIC_JOB -> DiagnosticsScreen(
                             state, support, trial, teslaKey, actions,
+                            job = diagnosticJob.takeIf { destination == Destination.DIAGNOSTIC_JOB },
+                            onOpenJob = {
+                                diagnosticJob = it
+                                navigate(Destination.DIAGNOSTIC_JOB)
+                            },
                         )
                         Destination.KEY_REGISTRATION -> TeslaKeyRegistrationScreen(
                             state, support, teslaKey, actions,

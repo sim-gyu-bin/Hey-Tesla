@@ -27,7 +27,7 @@ class VehicleVinUiDeviceTest {
         var host = VehicleVinUiTestHost()
         host.launch()
         try {
-            openDiagnostics()
+            openVehicleSettings()
             openEditor(host)
             setInput("0000000000000000")
             assertFalse(clickable(awaitText("VIN 암호화 저장")).isEnabled)
@@ -47,13 +47,14 @@ class VehicleVinUiDeviceTest {
             assertTrue(host.vinFile.isFile)
             assertFalse(host.vinFile.readBytes().toString(Charsets.ISO_8859_1).contains("5YJ3E1EA7KF000001"))
 
-            clickText("차량 키")
+            openKeyJobFromSettings()
             assertTrue(clickable(awaitText("우리 앱 키로 인증·상태 1회 조회")).isEnabled)
             assertTrue(clickable(awaitText("주차 기어 상태 1회 조회")).isEnabled)
             assertFalse(clickable(awaitText("키 추가 요청 · 카드 승인 후 상태 1회 조회")).isEnabled)
             assertEquals(0, host.startCount)
-            clickText("음성")
+            clickText("홈")
             assertNoWork(host)
+            openVehicleSettings()
 
             clickText("등록 VIN 변경")
             setInput("00000000000000000")
@@ -65,12 +66,12 @@ class VehicleVinUiDeviceTest {
             clickText("VIN 입력 취소")
             clickText("등록 VIN 변경")
             setInput("00000000000000000")
-            clickText("차량 키")
+            openKeyJobFromSettings()
+            clickText("홈")
+            openVehicleSettings()
             clickText("등록 VIN 변경")
             assertTrue(awaitEditor().text.isNullOrEmpty())
             clickText("VIN 입력 취소")
-            clickText("홈")
-            openDiagnostics()
             awaitText("VIN 저장됨 · ${registered.maskedVin}")
             assertEquals(0, host.startCount)
             assertNoWork(host)
@@ -80,19 +81,18 @@ class VehicleVinUiDeviceTest {
             host.close()
             host = VehicleVinUiTestHost()
             host.launch()
-            openDiagnostics()
+            openVehicleSettings()
             assertEquals(registered, host.runtime.state.value.vehicleVin)
             awaitText("VIN 저장됨 · ${registered.maskedVin}")
             assertEquals(0, host.startCount)
             clickText("등록 VIN 변경")
             assertTrue(awaitEditor().text.isNullOrEmpty())
             clickText("VIN 입력 취소")
-            clickText("차량 키")
+            openKeyJobFromSettings()
             assertTrue(clickable(awaitText("주차 기어 상태 1회 조회")).isEnabled)
             clickText("홈")
-            clickText("설정")
-            clickText("차량 등록")
-            awaitText("등록된 VIN 사용 · ${registered.maskedVin}")
+            openVehicleSettings()
+            awaitText("VIN 저장됨 · ${registered.maskedVin}")
             assertTrue(clickable(awaitText("차량 선택 시작")).isEnabled)
             assertEquals(0, host.associateCount)
             assertNoWork(host)
@@ -107,8 +107,8 @@ class VehicleVinUiDeviceTest {
         host.launch()
         try {
             host.seedRegisteredVin()
-            openDiagnostics()
-            clickText("차량 키")
+            clickText("설정")
+            openKeyJobFromSettings()
             for (status in listOf(VehicleVinStatus.LOADING, VehicleVinStatus.NOT_REGISTERED, VehicleVinStatus.SAVING, VehicleVinStatus.FAILED)) {
                 instrumentation.runOnMainSync {
                     host.state.value = host.state.value.copy(vehicleVin = VehicleVinState(status, reason = if (status == VehicleVinStatus.FAILED) "VIN_SAVE_FAILED" else null))
@@ -121,8 +121,10 @@ class VehicleVinUiDeviceTest {
             }
             host.seedRegisteredVin()
             instrumentation.runOnMainSync { host.foreignBlocked = "VIN_CHANGE_BLOCKED_VEHICLE_CHOOSER"; host.invalidate() }
-            assertFalse(clickable(awaitText("등록 VIN 변경")).isEnabled)
             assertFalse(clickable(awaitText("주차 기어 상태 1회 조회")).isEnabled)
+            clickText("홈")
+            openVehicleSettings()
+            assertFalse(clickable(awaitText("등록 VIN 변경")).isEnabled)
             assertEquals(0, host.startCount)
             assertNoWork(host)
         } finally {
@@ -142,7 +144,8 @@ class VehicleVinUiDeviceTest {
         }
     }
 
-    private fun openDiagnostics() { clickText("설정"); clickText("개발자 진단") }
+    private fun openVehicleSettings() { clickText("설정"); clickText("차량") }
+    private fun openKeyJobFromSettings() { clickText("개발자 진단"); clickText("차량 키·상태") }
     private fun openEditor(host: VehicleVinUiTestHost) {
         clickText(if (host.runtime.state.value.vehicleVin.status == VehicleVinStatus.READY) "등록 VIN 변경" else "공통 VIN 등록")
     }
@@ -155,7 +158,8 @@ class VehicleVinUiDeviceTest {
         instrumentation.waitForIdleSync()
     }
     private fun clickText(text: String) {
-        assertTrue(clickable(awaitText(text)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        val node = awaitNode { it.contentDescription?.toString() == text || it.text?.toString() == text }
+        assertTrue(clickable(node).performAction(AccessibilityNodeInfo.ACTION_CLICK))
         instrumentation.waitForIdleSync()
     }
     private fun clickable(node: AccessibilityNodeInfo): AccessibilityNodeInfo {
