@@ -19,10 +19,21 @@ internal enum class ProductFrunkResult { NONE, SENT, ACKNOWLEDGED, OPEN_REPORTED
 
 internal data class VehicleServicePresentation(
     val kind: VehicleServiceStatus,
-    val text: String,
+    val title: String,
+    val description: String?,
+    val frunkDescription: String?,
+    val preferenceDescription: String?,
     val frunkResult: ProductFrunkResult = ProductFrunkResult.NONE,
     val voicePreferenceFailed: Boolean = false,
 ) {
+    /** 공유 알림과 기술 상세는 종전의 전체 상태를 유지한다. */
+    val text: String get() = buildString {
+        append(title)
+        description?.let { append(" · ").append(it) }
+        frunkDescription?.let { append('\n').append(it) }
+        preferenceDescription?.let { append('\n').append(it) }
+    }
+
     val error: Boolean get() = voicePreferenceFailed || kind == VehicleServiceStatus.RESTART_REQUIRED ||
         kind == VehicleServiceStatus.FAILED || kind == VehicleServiceStatus.BLOCKED ||
         kind == VehicleServiceStatus.CONNECTION_FAILED || kind == VehicleServiceStatus.VOICE_FAILED
@@ -47,7 +58,7 @@ internal fun vehicleServicePresentation(state: DiagnosticState): VehicleServiceP
         else -> ProductFrunkResult.NONE
     }
     val preferenceFailed = state.productVoiceConsentSaveFailed || voice.reason == "VOICE_PREFERENCE_FAILED"
-    fun status(kind: VehicleServiceStatus, text: String): VehicleServicePresentation {
+    fun status(kind: VehicleServiceStatus, text: String, subtitle: String? = null): VehicleServicePresentation {
         val resultText = when (frunkResult) {
             ProductFrunkResult.NONE -> null
             ProductFrunkResult.SENT -> "이번 회차 프렁크 요청 전송 · 차량 ACK·열림 상태 확인 안 됨"
@@ -59,11 +70,10 @@ internal fun vehicleServicePresentation(state: DiagnosticState): VehicleServiceP
         } else null
         return VehicleServicePresentation(
             kind = kind,
-            text = if (resultText == null && preferenceText == null) text else buildString {
-                append(text)
-                if (resultText != null) append('\n').append(resultText)
-                if (preferenceText != null) append('\n').append(preferenceText)
-            },
+            title = text.substringBefore(" · "),
+            description = subtitle ?: text.substringAfter(" · ", "").ifEmpty { null },
+            frunkDescription = resultText,
+            preferenceDescription = preferenceText,
             frunkResult = frunkResult,
             voicePreferenceFailed = preferenceFailed,
         )
@@ -142,7 +152,11 @@ internal fun vehicleServicePresentation(state: DiagnosticState): VehicleServiceP
     if (!state.microphonePermission) return status(VehicleServiceStatus.MICROPHONE_REQUIRED, "앱 키 인증·P 확인 · 마이크 권한 필요")
     return when (voice.stage) {
         ProductVoiceStage.LISTENING -> status(VehicleServiceStatus.LISTENING,
-            "앱 키 인증·P 확인 · ${productVoiceListeningText(state.productVoiceRecognitionOutcome)}")
+            "음성 대기", when (state.productVoiceRecognitionOutcome) {
+                "GRAMMAR_NO_MATCH", "EMPTY" ->
+                    "${productVoiceListeningText(state.productVoiceRecognitionOutcome)} · 앱 키 인증·P 확인"
+                else -> "앱 키 인증·P 확인"
+            })
         ProductVoiceStage.RECOGNIZING -> status(VehicleServiceStatus.RECOGNIZING, "음성 인식 중 · 마이크 수집 종료 · 차량 실행 전")
         ProductVoiceStage.COMMAND_READY -> status(VehicleServiceStatus.COMMAND_READY, "명령 인식 · 자원 해제·P 재확인 후 단발 요청")
         ProductVoiceStage.PREPARING -> status(VehicleServiceStatus.VOICE_PREPARING, "앱 키 인증·P 확인 · 음성 준비 중")

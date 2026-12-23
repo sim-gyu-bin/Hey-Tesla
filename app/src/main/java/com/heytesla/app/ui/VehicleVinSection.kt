@@ -55,15 +55,20 @@ internal fun VehicleVinSection(state: VehicleVinState, actions: AppActions) {
     val validInput = remember(input) { VehicleVin.isValid(input) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("공통 차량 VIN", style = MaterialTheme.typography.titleMedium)
-        Text(
-            text = when (state.status) {
+        StatusBadge(
+            when (state.status) {
                 VehicleVinStatus.LOADING -> "등록 VIN 복원 중"
                 VehicleVinStatus.NOT_REGISTERED -> "VIN 등록 필요"
                 VehicleVinStatus.READY -> "VIN 저장됨 · ${state.maskedVin.orEmpty()}"
                 VehicleVinStatus.SAVING -> "VIN 암호화 저장 중 · 완료 전 실행 불가"
                 VehicleVinStatus.FAILED -> "VIN 저장소 오류 · 차량 작업 차단"
             },
-            color = if (state.status == VehicleVinStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+            color = when (state.status) {
+                VehicleVinStatus.FAILED -> Coral
+                VehicleVinStatus.NOT_REGISTERED -> AppWarningColor
+                VehicleVinStatus.READY -> AppSuccessColor
+                else -> CoolBlue
+            },
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
         state.reason?.let { Text("저장소 상태 코드 · $it", style = MaterialTheme.typography.bodySmall) }
@@ -109,7 +114,7 @@ internal fun VehicleVinSection(state: VehicleVinState, actions: AppActions) {
 
 internal fun vehicleVinConsumerLabel(state: VehicleVinState): String =
     if (state.status == VehicleVinStatus.READY) "등록된 VIN 사용 · ${state.maskedVin.orEmpty()}"
-    else "개발자 진단 상단에서 공통 VIN을 먼저 등록하세요. 저장·복원 완료 후 직접 시작해야 합니다."
+    else "설정 → 차량에서 공통 VIN을 먼저 등록하세요. 저장 완료 후 작업을 직접 시작하세요."
 
 internal fun vehicleVinBlockedLabel(reason: String): String = when (reason) {
     "VIN_CHANGE_BLOCKED_VEHICLE_CHOOSER" -> "차량 선택 요청 중 · 선택 결과가 확인될 때까지 VIN을 변경할 수 없습니다."

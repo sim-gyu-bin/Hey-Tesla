@@ -165,6 +165,7 @@ class TeslaBleKeyUiDeviceTest {
     fun registrationReportDoesNotBecomeSuccessUntilAuthenticatedStatusIsComplete() {
         launchApp()
         clickText("설정")
+        clickText("차량")
         clickText("차량에 앱 키 등록")
         var original = TeslaKeyProbeState()
         instrumentation.runOnMainSync { original = runtime.teslaKeyState.value }
@@ -260,6 +261,7 @@ class TeslaBleKeyUiDeviceTest {
     fun directRegistrationUsesCommonVinButRequiresFreshConsentAfterLeaving() {
         launchApp()
         clickText("설정")
+        clickText("차량")
         clickText("차량에 앱 키 등록")
         val register = awaitNode { it.text?.toString() == "차량에 앱 키 등록 시작" }
         assertFalse(clickableParent(register).isEnabled)
@@ -270,6 +272,7 @@ class TeslaBleKeyUiDeviceTest {
         assertTrue(clickableParent(awaitNode { it.text?.toString() == "차량에 앱 키 등록 시작" }).isEnabled)
         // 실제 등록 버튼은 누르지 않는다. 차량 키카드 승인과 전송은 사용자만 실행한다.
         assertTrue(automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
+        clickText("차량")
         clickText("차량에 앱 키 등록")
         assertFalse(awaitNode { it.contentDescription?.toString() == "우리 앱 키 추가와 차량 키카드 직접 승인에 동의" }.isChecked)
         assertFalse(clickableParent(awaitNode { it.text?.toString() == "차량에 앱 키 등록 시작" }).isEnabled)
@@ -326,17 +329,16 @@ class TeslaBleKeyUiDeviceTest {
                 instrumentation.waitForIdleSync()
             }
         }
-        awaitNode { node ->
-            val label = node.text?.toString()
-            label == "차량 키" || label == "설정" || label == "초기 준비" || label == "개발자 진단"
+        val entry = awaitNode { node ->
+            node.contentDescription?.toString() == "설정" ||
+                node.text?.toString() in listOf("차량 키·상태", "개발자 진단")
         }
-        if (findNode { it.text?.toString() == "차량 키" } == null) {
-            if (findNode { it.text?.toString() == "초기 준비" } == null) clickText("설정")
-            clickText("개발자 진단")
-        }
-        val keyTab = awaitNode { it.text?.toString() == "차량 키" }
-        if (!keyTab.isSelected) {
-            assertTrue(clickableParent(keyTab).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        if (entry.contentDescription?.toString() == "설정") clickText("설정")
+        if (entry.text?.toString() != "차량 키·상태") clickText("개발자 진단")
+        val job = awaitNode { it.text?.toString() == "차량 키·상태" }
+        val button = clickableParent(job)
+        if (button.isClickable) {
+            assertTrue(button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             instrumentation.waitForIdleSync()
         }
         repeat(6) {
@@ -347,7 +349,7 @@ class TeslaBleKeyUiDeviceTest {
     }
 
     private fun clickText(text: String) {
-        val node = awaitNode { it.text?.toString() == text }
+        val node = awaitNode { it.contentDescription?.toString() == text || it.text?.toString() == text }
         assertTrue(clickableParent(node).performAction(AccessibilityNodeInfo.ACTION_CLICK))
         instrumentation.waitForIdleSync()
     }

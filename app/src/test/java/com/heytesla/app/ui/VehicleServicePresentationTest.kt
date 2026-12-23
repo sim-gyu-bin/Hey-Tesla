@@ -368,6 +368,8 @@ class VehicleServicePresentationTest {
             reason = "PRODUCT_VOICE_CONSENT_REQUIRED"))
         val result = vehicleServicePresentation(stopped)
         assertEquals(VehicleServiceStatus.OFF, result.kind)
+        assertEquals("서비스 OFF", result.title)
+        assertTrue(result.preferenceDescription.orEmpty().contains("저장 실패"))
         assertTrue(result.voicePreferenceFailed)
         assertTrue(result.error)
         assertEquals(false, vehicleServicePresentation(stopped.copy(

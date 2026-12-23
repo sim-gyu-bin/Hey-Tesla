@@ -4,7 +4,12 @@ import com.heytesla.app.BleDetectionPreference
 import com.heytesla.app.DiagnosticRuntime
 import com.heytesla.app.MainActivity
 import com.heytesla.app.speech.product.ProductVoiceDiagnostic
+import com.heytesla.app.speech.product.ProductVoiceStage
+import com.heytesla.app.speech.product.ProductVoiceState
 import com.heytesla.app.speech.product.ProductVoiceTranscriptRecord
+import com.heytesla.app.vehicle.connection.TeslaConnectionStage
+import com.heytesla.app.vehicle.connection.TeslaConnectionState
+import com.heytesla.app.vehicle.protocol.TeslaGear
 import com.heytesla.app.vehicle.key.VehicleVinStatus
 
 import android.app.PendingIntent
@@ -18,6 +23,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -73,7 +79,7 @@ class VehicleServiceUiDeviceTest {
             val registered = host.runtime.state.value.vehicleVin
             clickText("설정")
             clickText("개발자 진단")
-            clickText("차량 키")
+            clickText("차량 키·상태")
             clickText("홈")
             instrumentation.runOnMainSync { instrumentation.callActivityOnPause(activity) }
             instrumentation.waitForIdleSync()
@@ -98,6 +104,8 @@ class VehicleServiceUiDeviceTest {
                 assertFalse(host.runtime.state.value.productVoiceConsent)
                 assertNoRadioOrAudioWork(host.runtime)
             }
+            clickText("설정")
+            clickText("음성 프렁크")
             clickText("음성 프렁크 사용 안내")
             clickText("동의하지 않음")
             instrumentation.runOnMainSync {
@@ -106,6 +114,9 @@ class VehicleServiceUiDeviceTest {
                 host.installContent()
             }
             instrumentation.waitForIdleSync()
+            // 설정에서 닫은 동의는 화면 재구성으로 다시 열리지 않는다.
+            assertNull(findNode { it.text?.toString() == "동의하고 사용" })
+            if (findNode { it.text?.toString() == "뒤로" } != null) clickText("뒤로")
             assertTrue(awaitServiceSwitch().isChecked)
             instrumentation.runOnMainSync {
                 assertFalse(host.runtime.state.value.productVoiceConsent)
@@ -122,6 +133,8 @@ class VehicleServiceUiDeviceTest {
         val host = VehicleVinUiTestHost(initiallyEnabledService = true)
         host.launch()
         try {
+            clickText("설정")
+            clickText("음성 프렁크")
             clickText("음성 프렁크 사용 안내")
             clickText("동의하고 사용")
             host.await { host.runtime.state.value.productVoiceConsent }
@@ -135,6 +148,7 @@ class VehicleServiceUiDeviceTest {
             clickText("음성 동의 철회·중지")
             host.await { !host.runtime.state.value.productVoiceConsent }
             assertEquals(2, host.consentChangeCount)
+            clickText("뒤로")
             assertTrue(awaitServiceSwitch().isChecked)
             assertTrue(awaitServiceSwitch().performAction(AccessibilityNodeInfo.ACTION_CLICK))
             host.await { !host.runtime.state.value.bleDetectionEnabled }
@@ -157,6 +171,9 @@ class VehicleServiceUiDeviceTest {
             assertFalse(awaitServiceSwitch().isChecked)
             awaitNode { it.text?.toString() == "최근 음성 결과" }
             awaitNode { it.text?.toString() == "인식 전 발화 잘림 · 원문 없음" }
+            assertNull(findNode { it.text?.toString() == mismatch })
+            assertNull(findNode { it.text?.toString() == "사유: PRODUCT_VOICE_UTTERANCE_TRUNCATED" })
+            clickText("최근 결과 더 보기")
             awaitNode { it.text?.toString() == "사유: PRODUCT_VOICE_UTTERANCE_TRUNCATED" }
             awaitNode { it.text?.toString() == "음성 처리 실패 · 명령 실행 허가 아님" }
             awaitNode { it.text?.toString() == "인식 원문: (빈 결과)" }
@@ -182,10 +199,11 @@ class VehicleServiceUiDeviceTest {
                 "\n합성 긴 문장 끝"
             showResults(host, listOf(voiceResult(1, longText, "GRAMMAR_NO_MATCH", "GRAMMAR_NO_MATCH")))
             awaitNode { it.text?.toString() == longText }
-            // 긴 문장 아래의 실제 행동에도 스크롤로 접근할 수 있어야 한다.
+            // 긴 문장이 헤더 설정 진입과 홈 복귀를 막지 않아야 한다.
+            clickText("설정")
+            clickText("음성 프렁크")
             clickText("음성 프렁크 사용 안내")
             clickText("동의하지 않음")
-            clickText("설정")
             clickText("개발자 진단")
             clickText("홈")
             awaitNode { it.text?.toString() == longText }
@@ -239,6 +257,10 @@ class VehicleServiceUiDeviceTest {
                 voiceResult(utterance, "합성 최근 결과 $utterance", "GRAMMAR_NO_MATCH", "GRAMMAR_NO_MATCH")
             }
             showResults(host, records)
+            awaitServiceSwitch()
+            awaitNode { it.text?.toString() == "합성 최근 결과 6" }
+            assertNull(findNode { it.text?.toString() == "합성 최근 결과 5" })
+            clickText("최근 결과 더 보기")
             awaitServiceSwitch()
             val observed = linkedSetOf<String>()
             repeat(30) {
@@ -301,6 +323,8 @@ class VehicleServiceUiDeviceTest {
             val recognized = "합성 보관된 명령 문장"
             showResults(host, listOf(voiceResult(1, recognized, "ACCEPTED", "GRAMMAR_ACCEPTED")))
             openDiagnostics()
+            clickText("이벤트")
+            val exitsBeforeNotification = host.diagnosticsExitCount
             val notificationEntry = PendingIntent.getActivity(
                 context, 861,
                 Intent(context, MainActivity::class.java)
@@ -312,6 +336,7 @@ class VehicleServiceUiDeviceTest {
             awaitNode { it.text?.toString() == "최근 음성 결과" }
             awaitNode { it.text?.toString() == recognized }
             awaitNode { it.text?.toString() == "명령 문장 인정 · 차량 실행 결과 아님" }
+            assertEquals(exitsBeforeNotification + 1, host.diagnosticsExitCount)
             // 같은 알림의 재진입도 새 실행이 아니라 표시 이동이어야 한다.
             clickText("설정")
             notificationEntry.send()
@@ -323,6 +348,43 @@ class VehicleServiceUiDeviceTest {
             }
             assertEquals(0, host.startCount)
             assertEquals(0, host.consentChangeCount)
+        } finally { host.close() }
+    }
+
+    @Test
+    fun relayAtLargeFontDistinguishesDecodeAndAckWithoutRunningService() {
+        val host = VehicleVinUiTestHost(isolatedVinStore = true, fontScale = 1.6f)
+        host.launch()
+        try {
+            awaitNode { it.contentDescription?.toString() == "프렁크, 비활성" }
+            val parked = TeslaConnectionState(TeslaConnectionStage.MONITORING, TeslaGear.P, parkFresh = true)
+            instrumentation.runOnMainSync {
+                host.state.value = host.state.value.copy(
+                    bleDetectionEnabled = true, observationServiceRunning = true, bleFieldTrialActive = true,
+                    notificationPermission = true, assistant = true, microphonePermission = true,
+                    productVoiceConsent = true, vehicleConnection = parked,
+                    productVoice = ProductVoiceState(ProductVoiceStage.RECOGNIZING),
+                )
+            }
+            val row = listOf("감지, 확인됨", "연결·P, 확인됨", "음성, 진행 중", "프렁크, 비활성").map { label ->
+                Rect().also { bounds ->
+                    awaitNode { it.contentDescription?.toString() == label }.getBoundsInScreen(bounds)
+                }
+            }
+            assertEquals(1, row.map { it.top }.distinct().size)
+            assertTrue(row.zipWithNext().all { (left, right) -> left.right <= right.left })
+            awaitNode { it.text?.toString()?.contains("마이크 수집 종료") == true }
+            instrumentation.runOnMainSync {
+                host.state.value = host.state.value.copy(
+                    vehicleConnection = parked.copy(stage = TeslaConnectionStage.EXECUTING,
+                        frunkCommandSent = true, frunkCommandAcknowledged = true),
+                )
+            }
+            awaitNode { it.contentDescription?.toString() == "프렁크, 차량 ACK, 열림 확인 전" }
+            assertNull(findNode { it.contentDescription?.toString()?.contains("차량 열림 보고") == true })
+            assertTrue(awaitServiceSwitch().isChecked)
+            instrumentation.runOnMainSync { assertNoRadioOrAudioWork(host.runtime) }
+            assertEquals(0, host.startCount)
         } finally { host.close() }
     }
 
@@ -369,7 +431,9 @@ class VehicleServiceUiDeviceTest {
     }
 
     private fun clickText(text: String) {
-        var node = awaitNode { it.text?.toString() == text }
+        var node = awaitNode {
+            it.contentDescription?.toString() == text || it.text?.toString() == text
+        }
         while (!node.isClickable && node.parent != null) node = node.parent
         assertTrue(node.performAction(AccessibilityNodeInfo.ACTION_CLICK))
         instrumentation.waitForIdleSync()
