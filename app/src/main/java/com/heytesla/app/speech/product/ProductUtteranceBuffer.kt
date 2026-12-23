@@ -2,31 +2,28 @@ package com.heytesla.app.speech.product
 
 import com.heytesla.app.vehicle.frunk.FrunkVoicePolicy
 
-/**
- * 무음·발화 후보 대기에는 작은 순환 pre-roll만 덮어쓴다. 연속 120ms 유성 확인 뒤에만 최대 10초 PCM을 할당한다.
- * endpoint는 실제 수신한 무음 표본으로 판정한다. 스케줄 지연/빈 read를 발화 종료로 오인하지 않는다.
- * 기존 SpeechMicCapture와 같은 PCM16/RMS 임계값·1초 endpoint 휴리스틱이며 화자 인증이 아니다.
- */
-internal class ProductUtteranceBuffer {
-    enum class Status { WAITING, CAPTURING, COMPLETE, TRUNCATED, CLOCK_REVERSED }
+/** PCM16 LE. 1차 endpoint에서 인식 범위를 고정하고 별도 후행 관측이 끝날 때까지 수집한다. */
+internal class ProductUtteranceBuffer(private val vad: ProductVad) {
+    enum class Status { WAITING, CAPTURING, OBSERVED, COMPLETE, REJECTED, TRUNCATED, CLOCK_REVERSED }
 
-    private val prefix = ByteArray(PRE_ROLL_BYTES)
+    private val prefix = ByteArray(BYTES_PER_SECOND * 400 / 1000)
     private var prefixBytes = 0
     private var prefixNext = 0
-    private var silenceBytes = 0
-    private var candidateBytes = 0
-    private var candidateStartedAt: Long? = null
-    private var lastTime: Long? = null
+    private val window = FloatArray(WINDOW)
+    private var samples = 0
+    // 고정 Silero v4는 첫 후보 창 + 96ms(32ms × 3) 뒤에 확정한다. 빈 read도 기한에 포함한다.
+    private val windowStarts = LongArray(4)
+    private var nextStart = 0
+    private var starts = 0
+    private var lastTime = -1L
+    private var observedBytes = 0
+    private var guard: ProductSpeechGuard? = null
     var pcm: ByteArray? = null
         private set
     var bytes = 0
         private set
-    var voicedBytes = 0
-        private set
-    var suppressedOnsets = 0
-        private set
-    val silenceBytesAtEnd: Int
-        get() = silenceBytes
+    val voicedBytes: Int? get() = guard?.voicedBytes
+    val silenceBytesAtEnd: Int? get() = guard?.silenceBytesAtEnd
     var startedAt: Long? = null
         private set
     var status = Status.WAITING
@@ -34,110 +31,115 @@ internal class ProductUtteranceBuffer {
 
     fun checkTime(now: Long): Status {
         if (status != Status.WAITING && status != Status.CAPTURING) return status
-        if (now < 0 || lastTime?.let { now < it } == true) status = Status.CLOCK_REVERSED
+        if (now < 0 || now < lastTime) return discard(Status.CLOCK_REVERSED)
         lastTime = now
-        if (status == Status.CAPTURING && now - requireNotNull(startedAt) >= FrunkVoicePolicy.COMMAND_MS) {
-            status = Status.TRUNCATED
+        val start = startedAt
+        if (start != null && now - start >= FrunkVoicePolicy.COMMAND_MS) return discard(Status.TRUNCATED)
+        return status
+    }
+
+    fun append(chunk: ByteArray, count: Int, now: Long, offset: Int = 0): Status {
+        require(count in 0..CHUNK_BYTES && count % 2 == 0 && offset in 0..chunk.size - count)
+        checkTime(now)
+        var index = offset
+        val end = offset + count
+        while (index < end && (status == Status.WAITING || status == Status.CAPTURING)) {
+            val tail = guard
+            if (tail != null) {
+                val n = minOf(end - index, tail.requiredBytes - observedBytes)
+                chunk.copyInto(requireNotNull(pcm), observedBytes, index, index + n)
+                observedBytes += n
+                if (observedBytes == tail.requiredBytes) status = Status.OBSERVED
+                break
+            }
+            if (samples == 0 && status == Status.WAITING) {
+                if (starts == 0) vad.reset()
+                windowStarts[nextStart] = (now - (end - index) * 1000L / BYTES_PER_SECOND).coerceAtLeast(0)
+                nextStart = (nextStart + 1) % windowStarts.size
+                starts = minOf(starts + 1, windowStarts.size)
+            }
+            val n = minOf(end - index, (WINDOW - samples) * 2)
+            if (status == Status.WAITING) {
+                val first = minOf(n, prefix.size - prefixNext)
+                chunk.copyInto(prefix, prefixNext, index, index + first)
+                chunk.copyInto(prefix, 0, index + first, index + n)
+                prefixNext = (prefixNext + n) % prefix.size
+                prefixBytes = minOf(prefix.size, prefixBytes + n)
+            } else {
+                if (bytes + n >= MAX_BYTES) return discard(Status.TRUNCATED)
+                chunk.copyInto(requireNotNull(pcm), bytes, index, index + n)
+                bytes += n
+            }
+            readWindow(chunk, index, window, samples, n / 2)
+            samples += n / 2
+            index += n
+            if (samples != WINDOW) continue
+            samples = 0
+            when (vad.primary(window)) {
+                ProductVad.State.QUIET -> Unit
+                ProductVad.State.SPEECH -> if (status == Status.WAITING) {
+                    startedAt = windowStarts[if (starts < windowStarts.size) 0 else nextStart]
+                    if (checkTime(now) == Status.TRUNCATED) return status
+                    val target = ByteArray(MAX_BYTES)
+                    val from = if (prefixBytes == prefix.size) prefixNext else 0
+                    val first = minOf(prefixBytes, prefix.size - from)
+                    prefix.copyInto(target, 0, from, from + first)
+                    prefix.copyInto(target, first, 0, prefixBytes - first)
+                    prefix.fill(0)
+                    pcm = target
+                    bytes = prefixBytes
+                    status = Status.CAPTURING
+                }
+                ProductVad.State.END -> {
+                    val safety = ProductSpeechGuard(requireNotNull(pcm), bytes)
+                    if (safety.requiredBytes >= MAX_BYTES) return discard(Status.TRUNCATED)
+                    observedBytes = bytes
+                    guard = safety
+                }
+            }
         }
         return status
     }
 
-    fun append(chunk: ByteArray, count: Int, now: Long): Status {
-        require(count in 0..chunk.size && count <= CHUNK_BYTES && count % 2 == 0)
-        checkTime(now)
-        if (count == 0 || (status != Status.WAITING && status != Status.CAPTURING)) return status
-        val voiced = voiced(chunk, count)
-        if (status == Status.WAITING) {
-            appendPrefix(chunk, count)
-            if (!voiced) {
-                if (candidateBytes > 0 && suppressedOnsets < Int.MAX_VALUE) suppressedOnsets++
-                candidateBytes = 0
-                candidateStartedAt = null
-                return status
-            }
-            if (candidateBytes == 0) {
-                candidateStartedAt = (now - count * 1_000L / BYTES_PER_SECOND).coerceAtLeast(0)
-            }
-            candidateBytes += count
-            if (candidateBytes < ONSET_BYTES) return status
-            // 확인 시각이 아니라 첫 후보 chunk의 시작으로 명령 기한을 고정한다.
-            startedAt = requireNotNull(candidateStartedAt)
-            voicedBytes = candidateBytes
-            candidateBytes = 0
-            candidateStartedAt = null
-            if (now - requireNotNull(startedAt) >= FrunkVoicePolicy.COMMAND_MS) {
-                status = Status.TRUNCATED
-                return status
-            }
-            val target = ByteArray(MAX_BYTES)
-            pcm = target
-            val offset = if (prefixBytes == prefix.size) prefixNext else 0
-            val first = minOf(prefixBytes, prefix.size - offset)
-            prefix.copyInto(target, 0, offset, offset + first)
-            prefix.copyInto(target, first, 0, prefixBytes - first)
-            bytes = prefixBytes
-            prefix.fill(0)
-            status = Status.CAPTURING
-            // 후보와 확인 chunk 모두 이미 pre-roll에 있으므로 다시 붙이지 않는다.
-            return status
+    /** 실제 입력 부족(EOF 포함)은 거절한다. 앱에서는 AudioRecord 해제 확인 후에만 호출한다. */
+    fun verify(): Boolean {
+        if (status == Status.OBSERVED && requireNotNull(guard).allows(requireNotNull(pcm), vad, window)) {
+            status = Status.COMPLETE
+        } else if (status == Status.OBSERVED || status == Status.WAITING || status == Status.CAPTURING) {
+            discard(Status.REJECTED)
         }
-        val target = requireNotNull(pcm)
-        // 한도에 닿은 입력은 마지막 무음 여부와 관계없이 잘린 발화다. 부분 명령을 인식하지 않는다.
-        if (count >= target.size - bytes) {
-            status = Status.TRUNCATED
-            return status
-        }
-        chunk.copyInto(target, bytes, 0, count)
-        bytes += count
-        if (voiced) voicedBytes += count
-        silenceBytes = if (voiced) 0 else silenceBytes + count
-        if (silenceBytes >= ENDPOINT_BYTES) status = Status.COMPLETE
+        return status == Status.COMPLETE && pcm != null
+    }
+
+    fun verifiedBy(owner: ProductVad) = status == Status.COMPLETE && pcm != null && owner === vad
+
+    private fun discard(reason: Status): Status {
+        status = reason
+        prefix.fill(0)
+        window.fill(0f)
+        pcm?.fill(0)
+        pcm = null
         return status
     }
 
     fun clear() {
-        prefix.fill(0)
-        pcm?.fill(0)
-        pcm = null
-        prefixBytes = 0
-        prefixNext = 0
+        discard(if (status == Status.WAITING || status == Status.CAPTURING || status == Status.OBSERVED)
+            Status.TRUNCATED else status)
         bytes = 0
-        silenceBytes = 0
-        candidateBytes = 0
-        candidateStartedAt = null
-        voicedBytes = 0
-        suppressedOnsets = 0
-        // clear는 재사용/새 회차가 아니다. 늦은 append로 버퍼를 되살리지 못한다.
-        if (status == Status.WAITING || status == Status.CAPTURING) status = Status.TRUNCATED
-    }
-
-    private fun appendPrefix(chunk: ByteArray, count: Int) {
-        val first = minOf(count, prefix.size - prefixNext)
-        chunk.copyInto(prefix, prefixNext, 0, first)
-        chunk.copyInto(prefix, 0, first, count)
-        prefixNext = (prefixNext + count) % prefix.size
-        prefixBytes = minOf(prefix.size, prefixBytes + count)
-    }
-
-    private fun voiced(pcm: ByteArray, count: Int): Boolean {
-        var sum = 0L
-        var index = 0
-        while (index < count) {
-            val sample = ((pcm[index + 1].toInt() shl 8) or (pcm[index].toInt() and 0xFF)).toShort().toInt()
-            sum += sample.toLong() * sample
-            index += 2
-        }
-        return sum >= VOICE_RMS.toLong() * VOICE_RMS * (count / 2)
+        guard = null
     }
 
     companion object {
         const val RATE = 16_000
+        const val WINDOW = 512
         const val BYTES_PER_SECOND = RATE * 2
-        const val CHUNK_BYTES = 640 // 20ms; idle에서도 하나만 재사용한다.
+        const val CHUNK_BYTES = 640
         const val MAX_BYTES = 320_000
-        private const val PRE_ROLL_BYTES = BYTES_PER_SECOND / 5
-        private const val ONSET_BYTES = BYTES_PER_SECOND * 120 / 1_000
-        private const val ENDPOINT_BYTES = BYTES_PER_SECOND
-        private const val VOICE_RMS = 1_000
+
+        fun sample(pcm: ByteArray, i: Int) = (pcm[i + 1].toInt() shl 8) or (pcm[i].toInt() and 255)
+
+        fun readWindow(pcm: ByteArray, offset: Int, target: FloatArray, start: Int, length: Int) {
+            for (i in 0 until length) target[start + i] = sample(pcm, offset + i * 2) / 32768f
+        }
     }
 }

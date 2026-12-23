@@ -192,7 +192,7 @@ internal object KoreanSpeechRecognizer {
         override fun release() = stream.release()
     }
 
-    private fun config() = OfflineRecognizerConfig(
+    internal fun config() = OfflineRecognizerConfig(
         featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80, dither = 0f),
         modelConfig = OfflineModelConfig(
             transducer = OfflineTransducerModelConfig(
@@ -208,7 +208,8 @@ internal object KoreanSpeechRecognizer {
             bpeVocab = "$DIR/$BPE_VOCAB",
         ),
         decodingMethod = "modified_beam_search",
-        maxActivePaths = 16,
+        maxActivePaths = 64,
         hotwordsScore = 3.0f,
+        blankPenalty = 0f,
     )
 }

@@ -27,12 +27,19 @@
 
 |구분|현재 전달된 사실과 한계|
 |---|---|
-|소스·생성 APK|**`0.91.0` / 91**, `arm64-v8a`, `app/build/outputs/apk/debug/app-debug.apk`. 홈 음성 결과는 최신 3건과 최대 5건 펼치기, 행별 읽기 전용 상세 시트를 제공한다. FieldLog schema39·전용 결과 schema2는 그대로다.|
+|소스·생성 APK|**`0.92.0` / 92**, `arm64-v8a`, `app/build/outputs/apk/debug/app-debug.apk`. Silero VAD INT8·독립 후행 검사·Zipformer 64경로. FieldLog schema39·전용 결과 schema2는 그대로다.|
 |휴대폰 설치·실제 상태|S23 Ultra에 `adb -d install -r`로 **`0.90.0` / 90 → `0.91.0` / 91** 설치 성공. 저장 감지는 설치 전후 **OFF**였다. 비캐시 파일 720개 모두 유지(삭제·추가 0), SHA-256 동일 718개. 변경 2개는 profile marker와 순환 로그다. 설정 45개·전용 음성 결과 3개는 모두 지문이 동일했다. 설치 후 기본 비서 연결만 관측됐다.|
-|호스트 검증|Android Studio JBR 25에서 `./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug :app:assembleDebugAndroidTest --no-daemon` 성공. **JVM 796개(43개 스위트)**, 실패·오류·건너뜀 0. 홈 상태 매핑 7개·서비스 표시 23개 포함. Lint 오류 0·경고 22, 디버그·계측 APK 조립 성공.|
+|호스트 검증|모델 무결성 검사·Python 테스트와 `./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug :app:assembleDebugAndroidTest :app:runVehiclePeerSimulator --no-daemon` 통과. JVM 주입 시험은 실제 Android JNI 실행이 아니다.|
 |이전 v78 모델 smoke|당시 폰 실측은 녹음 발화2.980초+모델 처리1.590초=4.570초로 기존10초 안에 ACCEPTED·단발 gate를 확인한 결과다. 새 실제 발화·삼성 마이크·차량 명령은 재실행하지 않았다.|
-|Android 검증 범위|목록 3/5건, 상세 원문·판정 및 선택 항목 제거에 맞춰 계측 시험을 갱신했다. 컴파일·패키징까지만 완료했으며 기기에서 계측을 실행하지 않았다.|
-|미검증·제품 범위|실제 화면 배치와 큰 글자 접근성, 실제 발화·잠금·실차 동작은 이번 버전에서 미검증이다. `FLAG_SECURE`를 유지했다.|
+|Android 검증 범위|0.92.0은 디버그·계측 APK 빌드까지만 완료했다. S23 미설치·미실측이며 위 설치본과 감지 OFF는 마지막 확인값이다.|
+|미검증·제품 범위|S23 모델 로드·VAD·디코드 지연, 메모리, 실음성 정확도·오승인, 잠금·주머니·실차 동작 모두 미검증이다. `FLAG_SECURE`를 유지했다.|
+
+## 0.92.0 — 후행 취소와 발화 보존
+
+- 기존 오프라인 벤치마크에서 명령 추정 녹음 9건 중 원음 8건, 같은 녹음의 −12dB 변형 7건이 일치했다. 뒤에 취소 발화를 합성한 파생 216건은 모두 차단했다. 독립 실차 216회나 Android 구현의 실측이 아니며, 관측 구간 밖 취소까지 보장하지 않는다.
+- 기기 연결 후 별도 승인으로 데이터 보존 설치하고 감지 OFF에서 `SpeechRecordingReplayDeviceTest#replayProduct`만 실행한다. 기본 입력은 폰의 완료된 개발 녹음이다. `.local-recordings/` 백업은 별도로 승인받아 `no_backup/product-voice-replay/<UUID>/{capture.json,audio.wav}` 형식으로 준비한 경우만 `productBackup=true`로 선택한다. 두 경로를 섞지 않는다.
+- `HTSTT`의 녹음 순번(오래된 순)과 합성 여부를 구분해 수집 종료·후행 검사·정확 일치, VAD 처리·검사·디코드 시간과 프로세스 PSS 스냅샷을 비교한다. `candidateMs`는 녹음 표본 시간과 후처리 시간의 합으로 실제 벽시계 지연이나 명령 승인이 아니다. 무음 보충·원문 출력·결과 저장·차량 호출이 없다.
+- 이후 승인된 실차 시험에서는 먼저 부정·혼동·후행 취소·잘림에서 미전송을 확인한다. 정상 발화는 신선한 P·인정·정리·단발 전송·차량 응답·물리 개방을 따로 확인한다.
 
 ## 0.91.0 — 최근 음성 결과 목록과 상세 시트
 

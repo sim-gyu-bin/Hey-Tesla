@@ -1,14 +1,18 @@
 package com.heytesla.app.speech
 
-import com.heytesla.app.R
-import com.heytesla.app.vehicle.frunk.FrunkVoicePolicy
-
+import android.os.Debug
 import android.os.SystemClock
 import android.util.Log
 import androidx.test.platform.app.InstrumentationRegistry
+import com.heytesla.app.R
+import com.heytesla.app.speech.product.ProductUtteranceBuffer
+import com.heytesla.app.speech.product.ProductVoiceModels
+import com.heytesla.app.vehicle.frunk.FrunkVoicePolicy
+import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeNotNull
@@ -20,6 +24,77 @@ import org.junit.Test
  */
 class SpeechRecordingReplayDeviceTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    /**
+     * 제품과 같은 수집·거절·디코드 경로. 원본 끝을 무음으로 보충하지 않는다.
+     * 별도 반입한 백업은 productBackup=true로만 선택한다. 결과 파일·차량 gate는 만들지 않는다.
+     */
+    @Test fun replayProduct() {
+        val backup = InstrumentationRegistry.getArguments().getString("productBackup") == "true"
+        val store = if (backup) SpeechRecordingStore(File(context.noBackupFilesDir, "product-voice-replay"))
+            else SpeechRecordingStore(context)
+        val recordings = store.list().asReversed()
+        val before = Debug.getPss()
+        val preparation = ProductVoiceModels.prepare(context.assets, SystemClock::elapsedRealtime) { false }
+        val owner = requireNotNull(preparation.owner) { "모델 준비 실패: ${preparation.failure}" }
+        try {
+            Log.i(TAG, "product count=${recordings.size} loadMs=${preparation.loadMs} " +
+                "beforePssKb=$before loadedPssKb=${Debug.getPss()}")
+            val silence = ByteArray(ProductUtteranceBuffer.BYTES_PER_SECOND)
+            assertFalse(reportProduct(owner, "silence", silence))
+            for ((index, info) in recordings.withIndex()) {
+                val recording = store.load(info.id)
+                try {
+                    reportProduct(owner, "R${index + 1} source=${info.source}", recording.pcm)
+                } finally {
+                    recording.pcm.fill(0)
+                }
+            }
+        } finally {
+            val cleanup = owner.close()
+            assertTrue(cleanup.streamCleanupConfirmed && cleanup.recognizerCleanupConfirmed)
+            Log.i(TAG, "product cleanupMs=${cleanup.cleanupMs} closedPssKb=${Debug.getPss()}")
+        }
+        if (backup) assertTrue("반입한 완료 녹음 없음", recordings.isNotEmpty())
+    }
+
+    private fun reportProduct(owner: ProductVoiceModels, label: String, pcm: ByteArray): Boolean {
+        val utterance = ProductUtteranceBuffer(owner)
+        try {
+            val started = SystemClock.elapsedRealtime()
+            var offset = 0
+            while (offset < pcm.size && (utterance.status == ProductUtteranceBuffer.Status.WAITING ||
+                    utterance.status == ProductUtteranceBuffer.Status.CAPTURING)) {
+                val count = minOf(ProductUtteranceBuffer.CHUNK_BYTES, pcm.size - offset)
+                val sampleMs = (offset + count) * 1000L / ProductUtteranceBuffer.BYTES_PER_SECOND
+                utterance.append(pcm, count, sampleMs, offset)
+                offset += count
+            }
+            val collected = SystemClock.elapsedRealtime()
+            val captureStatus = utterance.status
+            val verified = utterance.verify()
+            val checked = SystemClock.elapsedRealtime()
+            val decoded = if (verified) owner.decode(utterance) { false } else null
+            val finished = SystemClock.elapsedRealtime()
+            if (decoded != null) {
+                assertNull(decoded.failure)
+                assertTrue(decoded.streamCleanupConfirmed && decoded.decodeCompleted)
+                assertEquals(utterance.bytes, decoded.consumedBytes)
+            }
+            val matched = decoded?.text?.let {
+                it.length <= SpeechCommandParser.MAX_NORMALIZED_LENGTH &&
+                    SpeechCommandParser.normalize(it) == SpeechCommandPhrases.normalizedSentence
+            } == true
+            val audioMs = offset * 1000L / ProductUtteranceBuffer.BYTES_PER_SECOND
+            val candidateMs = utterance.startedAt?.let { audioMs - it + (finished - collected) }
+            Log.i(TAG, "product $label capture=$captureStatus verified=$verified matched=$matched " +
+                "audioMs=$audioMs vadMs=${collected - started} guardMs=${checked - collected} " +
+                "decodeMs=${decoded?.decodeMs} candidateMs=$candidateMs pssKb=${Debug.getPss()}")
+            return verified
+        } finally {
+            utterance.clear()
+        }
+    }
 
     @Test fun replaySavedRecording() {
         val id = InstrumentationRegistry.getArguments().getString("recordingId")

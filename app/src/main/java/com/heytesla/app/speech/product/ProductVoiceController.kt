@@ -4,9 +4,7 @@ import android.content.Context
 import android.media.AudioManager
 import android.os.Looper
 import com.heytesla.app.speech.KoreanSpeechFailure
-import com.heytesla.app.speech.KoreanSpeechRecognizer
 import com.heytesla.app.speech.KoreanSpeechStreamResult
-import com.heytesla.app.speech.PreparedKoreanSpeechRecognizer
 import com.heytesla.app.speech.SpeechCommandParser
 import com.heytesla.app.vehicle.frunk.FrunkVoicePolicy
 import kotlinx.coroutines.CoroutineScope
@@ -56,7 +54,7 @@ internal class ProductVoiceController(
 
     private suspend fun run() {
         var watcher: Job? = null
-        var owner: PreparedKoreanSpeechRecognizer? = null
+        var owner: ProductVoiceModels? = null
         var recognitionStartedAt: Long? = null
         var acceptedDiagnostic: ProductVoiceDiagnostic? = null
         var acceptedText: String? = null
@@ -89,7 +87,7 @@ internal class ProductVoiceController(
             }
             if (checkAllowed() != null || !session.beginPreparation()) return
             val preparation = withContext(Dispatchers.Default) {
-                KoreanSpeechRecognizer.prepare(app.assets) { session.stopReason.get() != null }
+                ProductVoiceModels.prepare(app.assets, now) { session.stopReason.get() != null }
             }
             owner = preparation.owner
             loadMs = preparation.loadMs
@@ -107,7 +105,7 @@ internal class ProductVoiceController(
             while (session.stopReason.get() == null) {
                 publish(ProductVoiceState(ProductVoiceStage.PREPARING))
                 if (checkAllowed() != null || !session.beginCapture()) break
-                val utterance = ProductUtteranceBuffer()
+                val utterance = ProductUtteranceBuffer(prepared)
                 val captureStarted = now()
                 var captureMs: Long? = null
                 var result: KoreanSpeechStreamResult? = null
@@ -125,12 +123,13 @@ internal class ProductVoiceController(
                         session.stop(captured.failure)
                     }
                     if (checkAllowed() != null) break
-                    if (utterance.status != ProductUtteranceBuffer.Status.COMPLETE) {
+                    // 마이크 해제 후에만 보조 VAD를 실행한다. 거절된 PCM은 stream에 넣지 않는다.
+                    if (!withContext(Dispatchers.Default) { utterance.verify() }) {
                         terminalStage = ProductVoiceStage.FAILED
                         session.stop("PRODUCT_VOICE_UTTERANCE_INCOMPLETE")
                         break
                     }
-                    val pcm = requireNotNull(utterance.pcm)
+                    if (checkAllowed() != null) break
                     val startedAt = requireNotNull(utterance.startedAt)
                     val recognitionAt = now()
                     if (recognitionAt < startedAt || recognitionAt - startedAt >= FrunkVoicePolicy.COMMAND_MS) {
@@ -141,7 +140,7 @@ internal class ProductVoiceController(
                     if (checkAllowed() != null || !session.beginRecognition()) break
                     recognitionStartedAt = startedAt
                     val decoded = withContext(Dispatchers.Default) {
-                        prepared.decode(pcm, utterance.bytes) { session.stopReason.get() != null }
+                        prepared.decode(utterance) { session.stopReason.get() != null }
                     }
                     result = decoded
                     recognitionStartedAt = null
@@ -175,7 +174,6 @@ internal class ProductVoiceController(
                     // clear 전에 수치만 snapshot하고 PCM을 먼저 지운 뒤 Main callback에 넘긴다.
                     val observation = ProductVoiceDiagnostic(outcome,
                         utteranceBytes = utterance.bytes, voicedBytes = utterance.voicedBytes,
-                        suppressedOnsets = utterance.suppressedOnsets,
                         silenceBytesAtEnd = utterance.silenceBytesAtEnd,
                         captureMs = captureMs ?: elapsed(captureStarted), decodeMs = decoded?.decodeMs,
                         cleanupMs = decoded?.cleanupMs, modelReused = decoded?.modelReused,

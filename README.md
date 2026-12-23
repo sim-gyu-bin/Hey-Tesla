@@ -111,11 +111,17 @@ Android16/API36 이상, JDK21 기반 빌드다. 빌드·설치·합성 결과는
 ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug --no-daemon
 ```
 
-v0.50~v0.51은 앱에 STT 모델·native AAR을 패키지하지 않았다. 명령 판정 인식은 지금도 기기에 설치된 Android 온디바이스 음성 인식 서비스(S23은 Google 인식 서비스)와 그 `ko-KR` 언어 팩에 의존한다.
+**모델 준비 대상은 호스트의 `0.92.0`(`versionCode=92`) 빌드다.** 폰 설치본은 `0.91.0`(`versionCode=91`)으로, 이번 작업에서 업데이트하지 않았다. 호스트에서 모델을 준비해도 폰 설치본은 바뀌지 않는다.
 
-v0.52부터는 진단 그림자 인식용으로 sherpa-onnx 1.13.8 AAR(`.local-models/sherpa-onnx-1.13.8.aar`)과 zipformer asset(`.local-models/sherpa-assets/zipformer-ko/`)을 패키지한다. `.local-models/`는 Git에서 제외되므로 **새 클론에서는 빌드 전에 `python3 tools/prepare_sherpa_ko.py --download`를 실행**해 AAR·모델을 내려받고 sha256을 맞춘 뒤 `bpe.vocab`를 만든다. 크기는 모델 asset 약 76.5 MB(onnx 무압축), arm64-v8a native 약 32 MB이며 APK에는 arm64-v8a만 넣는다. 미사용 `.local-models/assets/moonshine-ko/`는 보존하지만 빌드에 쓰지 않는다.
+기존 sherpa-onnx 1.13.8 AAR(`.local-models/sherpa-onnx-1.13.8.aar`)과 한국어 Zipformer asset(`.local-models/sherpa-assets/zipformer-ko/`)은 그대로 두고 Silero VAD asset(`.local-models/sherpa-assets/silero-vad/silero_vad.int8.onnx`)을 추가한다. `.local-models/`는 Git에서 제외된다.
 
-라이선스: sherpa-onnx 런타임 Apache-2.0, AAR에 포함된 ONNX Runtime MIT, zipformer 모델 Apache-2.0(원 모델 카드 표기). 학습 데이터 KsponSpeech(AI Hub)의 이용 조건은 별도일 수 있다. 고지문은 `app/src/main/proto/licenses/`의 `sherpa-onnx-LICENSE`, `onnxruntime-LICENSE`, `sherpa-onnx-zipformer-korean-2024-06-24-NOTICE`로 APK에 동봉한다.
+- 새 클론에서는 빌드 전에 `python3 tools/prepare_sherpa_ko.py --download`를 실행한다. 빠진 파일을 내려받아 고정 SHA-256과 대조하고, Zipformer의 `bpe.vocab`를 준비한다. Silero VAD는 212,860바이트 크기도 확인한 뒤 배치한다.
+- AAR과 Zipformer가 준비되어 있고 Silero VAD 파일을 따로 가지고 있다면 `python3 tools/prepare_sherpa_ko.py --silero-source /path/to/silero_vad.int8.onnx`로 오프라인에서 검증·배치한다.
+- 모두 준비되어 있으면 `python3 tools/prepare_sherpa_ko.py`로 네트워크 없이 검증한다. 이미 배치된 Silero 파일이 크기 또는 SHA-256 검증에 실패하면 오류를 내며 교체하거나 삭제하지 않는다.
+
+Zipformer asset은 약 76.5 MB(ONNX 무압축), arm64-v8a native는 약 32 MB이며 APK에는 arm64-v8a만 넣는다. 미사용 `.local-models/assets/moonshine-ko/`는 보존하지만 빌드에 쓰지 않는다.
+
+라이선스: sherpa-onnx 런타임 Apache-2.0, AAR에 포함된 ONNX Runtime MIT, Zipformer 모델 Apache-2.0(원 모델 카드 표기), Silero VAD MIT. 학습 데이터 KsponSpeech(AI Hub)의 이용 조건은 별도일 수 있다. 고지문은 `app/src/main/proto/licenses/`의 `sherpa-onnx-LICENSE`, `onnxruntime-LICENSE`, `sherpa-onnx-zipformer-korean-2024-06-24-NOTICE`, `silero-vad-LICENSE`로 APK에 동봉한다.
 
 호스트 로그 분석기 회귀는 `python3 -B -m unittest discover -s tools -p 'test_*.py'`로 실행한다. 단말 계측 APK는 `./gradlew :app:assembleDebugAndroidTest --no-daemon`으로 빌드한다. 계측은 시험별 데이터 격리·권한·기기 조건을 확인한 뒤 실행하며, 프로세스 재시작 전용 시험은 일반 전체 실행과 별도로 수행한다. 컴파일·호스트 회귀는 실차·잠금·오디오 동작 검증을 대신하지 않는다.
 

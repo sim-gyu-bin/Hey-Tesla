@@ -44,7 +44,7 @@ Kotlin domain 계층이 정책 전이를 정의하고, Android 서비스가 단�
 - 기존 global 기한과 각 실제 protocol 단계 고정10초를 유지한다. BODY→WAKE→DRIVE 및 실제 인증→조회 전이는 별도 단계이며, 같은 단계의 `Waiting`이나 반복 ACK는 기한을 연장하지 않는다.
 - 초기 INVALID의 다음 조회는 새 실제 거래지만 ACK 기준 준비창·원 global을 갱신하지 않는다. 회차 전체 monotonic 역행을 감시하며 예약·실제 발급·SDK201·queue drain·late RX에서 검사한다. 새 fresh P를 수용하면 초기 예외를 영구 해제하고 이후 UNKNOWN은 즉시 봉인한다. 재조회 사건은 새 시작 시도이지 SDK 접수·P 증거가 아니다.
 - 이후 음성·단발 명령·정리는 기존 v78 모델 및 아래 불변식을 유지한다. DRIVE의 `UNKNOWN`은 P가 아니지만 위 BODY 수면 상태의 `UNKNOWN`은 깨움 생략 후 DRIVE 조회라는 차이를 보존한다.
-- 음성은 [v84 prepared owner](Tesla-Integration.md#v84-음성-발화-확인lease별-모델-준비비민감-진단)를 적용한다. `PREPARING`에서 lease 전용 모델 준비 뒤 마이크를 열고 연속120ms 유성을 확인한다. 비명령은 stream 실제 해제 뒤 같은 모델로 `PREPARING → LISTENING`하며 recognizer 보유 중 full cleanup은 false다. `RECOGNIZING`은 실제 마이크 해제 구간이다. 인정/종료에는 JNI 반환·owner full-close 확인 전 명령 인계·lease 반환을 금지한다. schema39 진단은 이 전이를 관측할 뿐 제어 권한이 아니다.
+- 음성은 [v92 발화 확인과 후행 취소 차단](Tesla-Integration.md#v92-발화-확인과-후행-취소-차단)을 적용한다. `PREPARING`에서 lease 전용 인식기와 두 VAD 준비 뒤 마이크를 연다. 후행 관측·마이크 해제·독립 검사 통과 후에만 `RECOGNIZING`에 진입한다. 비명령은 stream 해제 뒤 같은 모델로 `PREPARING → LISTENING`하며 모델 보유 중 full cleanup은 false다. 인정/종료에는 JNI 반환·owner full-close 확인 전 명령 인계·lease 반환을 금지한다. schema39 진단은 이 전이를 관측할 뿐 제어 권한이 아니다.
 
 
 ## 과거 UWB·좌표 및 진단 전이

@@ -1,11 +1,35 @@
 package com.heytesla.app.speech
 
+import com.heytesla.app.speech.product.ProductUtteranceBuffer
+import com.heytesla.app.speech.product.ProductVad
+import com.heytesla.app.speech.product.ProductVoiceModels
 import com.heytesla.app.speech.product.ProductVoiceSession
 import org.junit.Assert.*
 import org.junit.Test
 
 /** JNI 자원 경계만 주입하며 실제 prepared owner→제품 정책과 standalone full-close를 검사한다. */
 class KoreanSpeechRecognizerTest {
+    @Test fun widerSearchKeepsTheTwoPhraseBoostAndAcousticSettings() {
+        val config = KoreanSpeechRecognizer.config()
+        assertEquals("modified_beam_search", config.decodingMethod)
+        assertEquals(64, config.maxActivePaths)
+        assertEquals(3f, config.hotwordsScore, 0f)
+        assertEquals(0f, config.blankPenalty, 0f)
+        assertEquals(2, config.modelConfig.numThreads)
+        assertEquals(0f, config.featConfig.dither, 0f)
+        assertEquals("헤이 테슬라/프렁크 열어줘", SpeechCommandPhrases.sherpaHotwords)
+        assertEquals("헤이테슬라프렁크열어줘", SpeechCommandPhrases.normalizedSentence)
+    }
+
+    @Test fun changingTheWakeWordDerivesANewConsistentSnapshotWithoutChangingProductGrammar() {
+        val alternate = SpeechCommandPhrases.copy(displayWakeWord = "안녕 자동차")
+        assertEquals("안녕 자동차 프렁크 열어줘", alternate.displaySentence)
+        assertEquals("안녕자동차", alternate.normalizedWakeWord)
+        assertEquals("안녕자동차프렁크열어줘", alternate.normalizedSentence)
+        assertEquals("안녕 자동차/프렁크 열어줘", alternate.sherpaHotwords)
+        assertEquals("헤이 테슬라 프렁크 열어줘", SpeechCommandPhrases.displaySentence)
+    }
+
     private val exact = "헤이 테슬라 프렁크 열어줘"
     private val pcm = byteArrayOf(0, 0, 0, -128, -1, 127, -1, -1)
 
@@ -326,6 +350,125 @@ class KoreanSpeechRecognizerTest {
         assertTrue(completion.cleanupConfirmed)
         assertNull(completion.gate)
         assertEquals("PRODUCT_VOICE_NOTIFICATION_STOP", completion.reason)
+    }
+
+    private class VadBoundary(
+        private val failLoad: Int = 0,
+        private val failRelease: Int = 0,
+    ) : ProductVoiceModels.Backend {
+        var loads = 0
+        val releases = mutableListOf<Int>()
+        val resets = mutableListOf<Int>()
+        override fun load(config: com.k2fsa.sherpa.onnx.VadModelConfig): ProductVoiceModels.Detector {
+            val id = ++loads
+            val silero = config.sileroVadModelConfig
+            assertEquals(16_000, config.sampleRate)
+            assertEquals(512, silero.windowSize)
+            assertEquals(0.50f, silero.threshold, 0f)
+            assertEquals(0.096f, silero.minSpeechDuration, 0f)
+            assertEquals(if (id == 1) 0.640f else 0.224f, silero.minSilenceDuration, 0f)
+            if (failLoad == id) throw UnsatisfiedLinkError()
+            return object : ProductVoiceModels.Detector {
+                var windows = 0
+                override fun reset() { resets += id; windows = 0 }
+                override fun accept(window: FloatArray) = when (++windows) {
+                    in 5..24 -> ProductVad.State.SPEECH
+                    50 -> ProductVad.State.END
+                    else -> ProductVad.State.QUIET
+                }
+                override fun release() {
+                    releases += id
+                    if (failRelease == id) error("release")
+                }
+            }
+        }
+    }
+
+    private fun models(asr: NativeBoundary, vad: VadBoundary, canceled: () -> Boolean = { false }) =
+        ProductVoiceModels.prepare(KoreanSpeechRecognizer.prepare(asr, { 0L }), vad, { 0L }, canceled)
+
+    @Test fun eitherVadConstructorFailureClosesKnownOwnersButCannotReturnReservation() {
+        for (id in 1..2) {
+            val asr = NativeBoundary(exact)
+            val vad = VadBoundary(failLoad = id)
+            val preparation = models(asr, vad)
+            assertNull(preparation.owner)
+            assertEquals(KoreanSpeechFailure.LOAD_FAILED, preparation.failure)
+            assertFalse(preparation.recognizerCleanupConfirmed)
+            assertEquals((1 until id).toList(), vad.releases)
+            assertEquals(1, asr.events.count { it == "recognizerRelease" })
+            val session = ProductVoiceSession()
+            session.start()
+            session.beginPreparation()
+            session.preparationFinished(false, preparation.recognizerCleanupConfirmed, preparation.failure)
+            assertFalse(session.canCapture)
+            val result = requireNotNull(session.complete(10))
+            assertNull(result.gate)
+            assertEquals(ProductVoiceSession.CLEANUP_FAILED, result.reason)
+        }
+    }
+
+    @Test fun cancellationDuringVadPreparationReleasesExactlyTheOwnersAlreadyCreated() {
+        for (stopAfter in 0..2) {
+            val asr = NativeBoundary(exact)
+            val vad = VadBoundary()
+            val preparation = models(asr, vad) { vad.loads >= stopAfter }
+            assertNull(preparation.owner)
+            assertEquals(KoreanSpeechFailure.CANCELED, preparation.failure)
+            assertTrue(preparation.recognizerCleanupConfirmed)
+            assertEquals((stopAfter downTo 1).toList(), vad.releases)
+            assertEquals(1, asr.events.count { it == "recognizerRelease" })
+        }
+        val vad = VadBoundary(failRelease = 1)
+        assertFalse(models(NativeBoundary(exact), vad) { vad.loads == 1 }.recognizerCleanupConfirmed)
+    }
+
+    @Test fun verifiedSlicesReuseOnlyThisLeaseAndEitherVadCloseFailureRevokesExactCommand() {
+        for (fail in 0..2) {
+            val asr = NativeBoundary("일반 발화")
+            val vad = VadBoundary(failRelease = fail)
+            val session = ProductVoiceSession()
+            session.start()
+            session.beginPreparation()
+            val prepared = models(asr, vad)
+            val owner = requireNotNull(prepared.owner)
+            session.preparationFinished(true, prepared.recognizerCleanupConfirmed, prepared.failure)
+            val data = ByteArray(2112 * 32)
+            for (i in 0 until 960 * 32 step 2) data[i + 1] = 12
+            repeat(2) { attempt ->
+                assertTrue(session.beginCapture())
+                val utterance = ProductUtteranceBuffer(owner)
+                for (i in data.indices step 640) {
+                    val count = minOf(640, data.size - i)
+                    utterance.append(data, count, (i + count) / 32L, i)
+                }
+                session.captureFinished(true, true)
+                assertThrows(IllegalStateException::class.java) { owner.decode(utterance) { false } }
+                assertTrue(utterance.verify())
+                assertTrue(session.beginRecognition())
+                if (attempt == 1) asr.finalText = exact
+                val decoded = owner.decode(utterance) { false }
+                assertEquals(1600 * 32, decoded.consumedBytes)
+                assertEquals(attempt > 0, decoded.modelReused)
+                val decision = session.acceptRecognition(decoded, utterance.bytes, 0, 2500)
+                assertEquals(if (attempt == 0) ProductVoiceSession.Decision.WAIT else
+                    ProductVoiceSession.Decision.ACCEPTED, decision)
+                utterance.clear()
+            }
+            assertFalse(session.cleanupConfirmed)
+            val cleanup = owner.close()
+            assertSame(cleanup, owner.close())
+            assertThrows(IllegalStateException::class.java) { owner.reset() }
+            assertEquals(listOf(1, 2, 1, 2), vad.resets)
+            assertEquals(listOf(2, 1), vad.releases)
+            assertEquals(1, asr.events.count { it == "recognizerRelease" })
+            assertEquals(2, asr.events.count { it == "streamRelease" })
+            session.recognizerClosed(cleanup)
+            val completion = requireNotNull(session.complete(2600))
+            assertEquals(fail == 0, completion.cleanupConfirmed)
+            assertEquals(fail == 0, completion.gate != null)
+            if (fail != 0) assertEquals(ProductVoiceSession.CLEANUP_FAILED, completion.reason)
+        }
     }
 
     private fun prepare(session: ProductVoiceSession, backend: NativeBoundary): PreparedKoreanSpeechRecognizer {

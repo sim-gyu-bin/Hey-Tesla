@@ -104,7 +104,7 @@ internal object ProductMicCapture {
                         val status = utterance.append(chunk, count, now())
                         chunk.fill(0)
                         when (status) {
-                            ProductUtteranceBuffer.Status.COMPLETE -> break
+                            ProductUtteranceBuffer.Status.OBSERVED -> break
                             ProductUtteranceBuffer.Status.TRUNCATED -> {
                                 failure = "PRODUCT_VOICE_UTTERANCE_TRUNCATED"
                                 break
@@ -122,6 +122,8 @@ internal object ProductMicCapture {
             failure = "MIC_PERMISSION_REVOKED"
         } catch (_: Exception) {
             failure = "AUDIO_CAPTURE_FAILED"
+        } catch (_: LinkageError) {
+            failure = "PRODUCT_VOICE_FAILED"
         } finally {
             callbackActive.set(false)
             chunk.fill(0)
