@@ -84,6 +84,23 @@ class ProductVoiceTranscriptStoreTest {
         assertEquals(3, root.listFiles()!!.size)
     }
 
+    @Test fun truncatedResultMustNotReusePreviousTextOrClaimDecode() {
+        val root = directory()
+        val store = ProductVoiceTranscriptStore(root)
+        val truncated = record().copy(text = null, reason = ProductVoiceSession.TRUNCATED,
+            diagnostic = ProductVoiceDiagnostic("TRUNCATED", utteranceBytes = 319_360,
+                microphoneReleased = true, streamCleanupConfirmed = true, recognizerCleanupConfirmed = false))
+        for (invalid in listOf(truncated.copy(text = "이전 문장"), truncated.copy(reason = null),
+            truncated.copy(diagnostic = truncated.diagnostic.copy(decodeMs = 1)))) {
+            assertEquals(ProductVoiceTranscriptWriteResult.INVALID_RECORD, store.append(invalid))
+        }
+        assertEquals(ProductVoiceTranscriptWriteResult.SAVED, store.append(truncated))
+        val saved = root.listFiles()!!.single().readText()
+        assertTrue(saved.contains("\"outcome\":\"TRUNCATED\""))
+        assertTrue(saved.contains("\"text\":null"))
+        assertTrue(saved.contains("\"reason\":\"PRODUCT_VOICE_UTTERANCE_TRUNCATED\""))
+    }
+
     @Test
     fun preservesFailureAndSealedSummariesWithoutInventingTextOrRequiringSuccessfulCleanup() {
         val root = directory()

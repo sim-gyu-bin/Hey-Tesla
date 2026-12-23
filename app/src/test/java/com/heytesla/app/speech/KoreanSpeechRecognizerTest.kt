@@ -4,6 +4,12 @@ import com.heytesla.app.speech.product.ProductUtteranceBuffer
 import com.heytesla.app.speech.product.ProductVad
 import com.heytesla.app.speech.product.ProductVoiceModels
 import com.heytesla.app.speech.product.ProductVoiceSession
+import com.heytesla.app.speech.product.ProductVoicePreload
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -469,6 +475,101 @@ class KoreanSpeechRecognizerTest {
             assertEquals(fail == 0, completion.gate != null)
             if (fail != 0) assertEquals(ProductVoiceSession.CLEANUP_FAILED, completion.reason)
         }
+    }
+
+    @Test fun onlyTheFirstFreshOwnerCanTakeTheInFlightPreparationAndStartAudio() = runBlocking {
+        val asr = NativeBoundary(exact)
+        val vad = VadBoundary()
+        val preload = ProductVoicePreload()
+        val started = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val session = ProductVoiceSession()
+        session.start()
+        preload.start(this) {
+            started.countDown()
+            check(resume.await(5, TimeUnit.SECONDS))
+            models(asr, vad)
+        }
+        preload.start(this) { error("중복 로드") }
+        try {
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            assertNull(preload.take(ready = false))
+            assertFalse(session.beginCapture())
+            assertTrue(session.beginPreparation())
+            val transferred = async(start = CoroutineStart.UNDISPATCHED) { preload.take(ready = true) }
+            assertFalse(transferred.isCompleted)
+            assertFalse(session.beginCapture())
+            assertNull(preload.take(ready = true))
+            resume.countDown()
+            val result = requireNotNull(transferred.await())
+            session.preparationFinished(true, result.recognizerCleanupConfirmed, result.failure)
+            assertTrue(session.beginCapture())
+            session.captureFinished(true, true)
+            assertTrue(preload.closeUnclaimed())
+            assertTrue(vad.releases.isEmpty())
+            assertFalse(session.cleanupConfirmed)
+            session.recognizerClosed(requireNotNull(result.owner).close())
+            assertTrue(session.cleanupConfirmed)
+            assertEquals(listOf(2, 1), vad.releases)
+            assertEquals(1, asr.events.count { it == "load" })
+        } finally { resume.countDown() }
+    }
+
+    @Test fun unclaimedModelsWaitForNativeReturnOnSealAndNeverBecomeAnotherLeasesModels() = runBlocking {
+        for (completed in listOf(false, true)) {
+            for (failedRelease in 0..2) {
+                val asr = NativeBoundary(exact)
+                val vad = VadBoundary(failRelease = failedRelease)
+                val ready = CountDownLatch(1)
+                val resume = CountDownLatch(1)
+                val preload = ProductVoicePreload()
+                preload.start(this) { sealed ->
+                    val loaded = models(asr, vad)
+                    ready.countDown()
+                    if (!completed) {
+                        check(resume.await(5, TimeUnit.SECONDS))
+                        check(sealed())
+                    }
+                    loaded
+                }
+                try {
+                    assertTrue(ready.await(5, TimeUnit.SECONDS))
+                    preload.seal()
+                    val drain = async(start = CoroutineStart.UNDISPATCHED) { preload.closeUnclaimed() }
+                    if (!completed) {
+                        assertFalse(drain.isCompleted)
+                        assertTrue(vad.releases.isEmpty())
+                    }
+                    assertNull(preload.take(ready = true))
+                    resume.countDown()
+                    val clean = drain.await()
+                    assertEquals(failedRelease == 0, clean)
+                    assertEquals(listOf(2, 1), vad.releases)
+                    assertEquals(1, asr.events.count { it == "recognizerRelease" })
+                    preload.start(this) { error("봉인 후 재시작") }
+                    assertNull(preload.take(ready = true))
+                } finally { resume.countDown() }
+            }
+        }
+    }
+
+    @Test fun missingAndUncertainPreparesNeverRetryOrReportUnconfirmedCleanupAsSuccess() = runBlocking {
+        val missing = ProductVoicePreload()
+        val backend = NativeBoundary(exact).apply { available = false }
+        missing.start(this) { models(backend, VadBoundary()) }
+        val result = requireNotNull(missing.take(true))
+        assertNull(result.owner)
+        assertEquals(KoreanSpeechFailure.MODEL_MISSING, result.failure)
+        assertTrue(result.recognizerCleanupConfirmed)
+        assertNull(missing.take(true))
+        val failed = ProductVoicePreload()
+        failed.start(this) { models(NativeBoundary(exact), VadBoundary(failLoad = 2)) }
+        assertFalse(failed.closeUnclaimed())
+        assertNull(failed.take(true))
+        val unexpected = ProductVoicePreload()
+        unexpected.start(this) { throw UnsatisfiedLinkError() }
+        assertFalse(unexpected.closeUnclaimed())
+        assertFalse(unexpected.closeUnclaimed())
     }
 
     private fun prepare(session: ProductVoiceSession, backend: NativeBoundary): PreparedKoreanSpeechRecognizer {

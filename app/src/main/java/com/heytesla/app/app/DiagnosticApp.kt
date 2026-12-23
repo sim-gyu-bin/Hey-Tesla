@@ -36,6 +36,10 @@ import com.heytesla.app.vehicle.key.VehicleVinState
 import com.heytesla.app.vehicle.key.VehicleVinStatus
 import com.heytesla.app.vehicle.key.VehicleVinStore
 import com.heytesla.app.speech.product.ProductVoiceCompletion
+import com.heytesla.app.speech.product.ProductHapticPreference
+import com.heytesla.app.speech.product.ProductVoiceHaptics
+import com.heytesla.app.speech.product.ProductVoiceModels
+import com.heytesla.app.speech.product.ProductVoiceSession
 import com.heytesla.app.speech.product.ProductVoiceDiagnostic
 import com.heytesla.app.speech.product.ProductVoiceStage
 import com.heytesla.app.speech.product.ProductVoiceState
@@ -84,6 +88,12 @@ import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
 class DiagnosticApp : Application() {
+    // DataStore는 같은 파일에 프로세스당 한 인스턴스만 허용한다. 계측의 runtime 재생성도 포함한다.
+    private val hapticPreferences = mutableMapOf<String, ProductHapticPreference>()
+    internal fun hapticPreference(name: String) = hapticPreferences.getOrPut(name) {
+        ProductHapticPreference(this, name)
+    }
+
     lateinit var runtime: DiagnosticRuntime
         private set
     override fun onCreate() {
@@ -144,6 +154,9 @@ data class DiagnosticState(
     val frunkVoiceVisible: Boolean = false,
     val productVoiceConsent: Boolean = false,
     val productVoiceConsentSaveFailed: Boolean = false,
+    val productHapticsEnabled: Boolean = true,
+    val productHapticsPending: Boolean = true,
+    val productHapticsPreferenceFailed: Boolean = false,
     val productTranscriptSavedCount: Int = 0,
     val productTranscriptWriteFailure: String? = null,
     val productVoiceResults: List<ProductVoiceTranscriptRecord> = emptyList(),
@@ -222,6 +235,11 @@ class DiagnosticRuntime private constructor(
     private var observationBinding: Pair<String, android.content.ServiceConnection>? = null
     private val pendingBleAdvertisedName = BlePendingAdvertisedName()
     private val fieldMarker = app.getSharedPreferences(fieldMarkerName, Context.MODE_PRIVATE)
+    private val hapticPreference = app.hapticPreference(fieldMarkerName)
+    internal val productHaptics = ProductVoiceHaptics(
+        { state.value.productHapticsEnabled && !state.value.productHapticsPending },
+        ProductVoiceHaptics.AndroidDriver(app),
+    )
     private var markerAvailable = true
     private var clearFieldMarkerWhenLogged = false
     private val productTranscriptStore = ProductVoiceTranscriptStore(productTranscriptRoot)
@@ -592,6 +610,57 @@ class DiagnosticRuntime private constructor(
         if (matchesServiceConnection(teslaServiceConnectionRequest, owner, token, attempt)) teslaKeyProbe.cancel(reason)
     }
 
+    fun setProductHaptics(value: Boolean) {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        if (state.value.productHapticsPending || !activityVisible ||
+            app.getSystemService(KeyguardManager::class.java)?.isDeviceLocked != false) return
+        if (!value) productHaptics.cancel()
+        loadOrSaveHaptics(value)
+    }
+
+    private fun loadOrSaveHaptics(value: Boolean? = null) {
+        update { it.copy(productHapticsPending = true, productHapticsPreferenceFailed = false) }
+        scope.launch {
+            try {
+                val enabled = if (value == null) hapticPreference.read() else {
+                    hapticPreference.write(value)
+                    value
+                }
+                update { it.copy(productHapticsEnabled = enabled, productHapticsPending = false) }
+            } catch (_: java.io.IOException) {
+                // 복원 실패 시 저장된 OFF를 덮지 않는다. 쓰기 실패 시 마지막 확인값을 유지한다.
+                update { it.copy(productHapticsEnabled = value != null && it.productHapticsEnabled,
+                    productHapticsPending = false, productHapticsPreferenceFailed = true) }
+            }
+        }
+    }
+
+    internal fun preloadProductVoice(request: TeslaServiceConnectionRequest, token: Long) {
+        if (teslaServiceConnectionRequest !== request || request.monitoring ||
+            teslaKeyReadinessReason(token, requireFresh = false, serviceConnection = request) != null) return
+        request.voicePreload.start(scope) { canceled -> ProductVoiceModels.prepare(app.assets, ::now, canceled) }
+    }
+
+    internal suspend fun takeProductModels(id: Long, service: ProductMicrophoneService): ProductVoiceModels.Preparation? {
+        val lease = productVoiceLease ?: return null
+        if (lease.id != id || lease.service !== service || lease.request !== teslaServiceConnectionRequest) return null
+        return lease.request.voicePreload.take(lease.request.monitoring && productVoiceAllowed(id) == null)
+    }
+
+    /** BLE close 뒤에도 미인계 JNI의 실제 반환 전까지 key token과 현재 요청을 유지한다. */
+    internal fun closeProductPreload(request: TeslaServiceConnectionRequest, finished: (Boolean) -> Unit) {
+        scope.launch {
+            val clean = request.voicePreload.closeUnclaimed()
+            if (!clean) {
+                diagnosticCleanupUncertain = true
+                update { it.copy(productVoice = ProductVoiceState(ProductVoiceStage.FAILED,
+                    ProductVoiceSession.CLEANUP_FAILED)) }
+                event("PRODUCT_VOICE_CLEANUP_FAILED")
+            }
+            finished(clean)
+        }
+    }
+
     /** 업데이트 이전 서비스 ON과 별도인 명시적 제품 마이크·제어 동의다. */
     fun setProductVoiceConsent(value: Boolean) {
         check(Looper.myLooper() == Looper.getMainLooper())
@@ -703,6 +772,8 @@ class DiagnosticRuntime private constructor(
             cancelServiceConnection(request.owner, request.fieldToken, request.attempt, "LEASE_UNAVAILABLE")
             return
         }
+        // 준비 단계에서 이미 시작한 경우 같은 작업을 이어받는다. 여기까지도 마이크는 열지 않는다.
+        request.voicePreload.start(scope) { canceled -> ProductVoiceModels.prepare(app.assets, ::now, canceled) }
         val lease = ProductVoiceLease(++nextProductVoiceId, request,
             vehicleVinSnapshot() ?: return, request.associationId)
         productVoiceLease = lease
@@ -790,8 +861,8 @@ class DiagnosticRuntime private constructor(
         val field = record(ProductVoiceDiagnosticJson.EVENT, productVoiceDiagnostic = observation) ?: return
         if (utterance == null) return
         val retainText = normal && blocked == null
-        if (!retainText && ((observation.outcome != "FAILURE" && observation.outcome != "SEALED") ||
-                observationReason == null)) return
+        if (!retainText && ((observation.outcome != "FAILURE" && observation.outcome != "SEALED" &&
+                observation.outcome != "TRUNCATED") || observationReason == null)) return
         val fixedReason = when (observation.outcome) {
             "EMPTY" -> "FRUNK_VOICE_EMPTY"
             "GRAMMAR_NO_MATCH" -> "FRUNK_VOICE_GRAMMAR_NO_MATCH"
@@ -807,7 +878,7 @@ class DiagnosticRuntime private constructor(
         // RAM 표시와 파일 쓰기는 분리한다. 실패/한도에도 방금 결과를 이전 원문으로 대체하지 않는다.
         update { it.copy(productVoiceResults = (listOf(transcript) + it.productVoiceResults).take(5),
             productVoiceRecognitionOutcome = when (observation.outcome) {
-                "EMPTY", "GRAMMAR_NO_MATCH" -> observation.outcome
+                "EMPTY", "GRAMMAR_NO_MATCH", "TRUNCATED" -> observation.outcome
                 else -> null
             }) }
         observationService?.scanStatusChanged()
@@ -862,6 +933,7 @@ class DiagnosticRuntime private constructor(
 
     internal fun serviceConnectionStopping(request: TeslaServiceConnectionRequest, reason: String) {
         if (teslaServiceConnectionRequest !== request && productVoiceLease?.request !== request) return
+        request.voicePreload.seal()
         productParkState = null
         stopProductVoice(reason)
     }
@@ -911,6 +983,7 @@ class DiagnosticRuntime private constructor(
     init {
         val consent = try { fieldMarker.getBoolean("product_voice_consent", false) } catch (_: Exception) { false }
         update { it.copy(productVoiceConsent = consent) }
+        loadOrSaveHaptics()
         restoreProductVoiceResults()
         vehicleVinController.restore()
         app.registerReceiver(readinessReceiver, IntentFilter().apply {
@@ -1269,6 +1342,7 @@ class DiagnosticRuntime private constructor(
             ?: run { rejectBleField("VIN_FORMAT_INVALID"); return }
         val token = UUID.randomUUID().toString()
         if (!observationPolicy.request(token)) { rejectBleField("LEASE_UNAVAILABLE"); return }
+        productHaptics.serviceStarted()
         pendingBleAdvertisedName.clear()
         pendingBleAdvertisedName.arm(token, advertisedName)
         // 구 실행의 비동기 로그 완료가 새 실행 marker를 지우지 못하게 봉인한다.
@@ -1397,6 +1471,7 @@ class DiagnosticRuntime private constructor(
         check(Looper.myLooper() == Looper.getMainLooper())
         val userStop = reason == "USER_STOP" || reason == "BLE_FIELD_NOTIFICATION_STOP" || reason == "DISABLED"
         val preferenceFailed = if (userStop) {
+            productHaptics.userOff()
             restoreSuppressedReason = "BLE_DETECTION_USER_STOP_REQUIRES_START"
             !setBleDetectionPreference(false)
         } else false

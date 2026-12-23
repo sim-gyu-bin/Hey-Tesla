@@ -211,6 +211,8 @@ class ProductVoiceTranscriptStore(
                 record.text != null && diagnostic.microphoneReleased == true &&
                     diagnostic.streamCleanupConfirmed == true &&
                     (diagnostic.outcome != "ACCEPTED" || diagnostic.recognizerCleanupConfirmed == true)
+            "TRUNCATED" -> record.text == null && record.reason == ProductVoiceSession.TRUNCATED &&
+                diagnostic.decodeMs == null
             "FAILURE", "SEALED" -> record.text == null && record.reason != null
             else -> false
         }

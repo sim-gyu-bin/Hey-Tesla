@@ -114,7 +114,7 @@ FRUNK_RECOGNITION_REASONS = set((
 PRODUCT_EVENTS = set('PRODUCT_VOICE_CONSENT_GRANTED PRODUCT_VOICE_CONSENT_REVOKED PRODUCT_VOICE_START_REQUESTED PRODUCT_VOICE_STATE_CHANGED PRODUCT_VOICE_CLEANUP_FAILED PRODUCT_VOICE_COMMAND_ACCEPTED PRODUCT_VOICE_STOPPED TESLA_CONNECTION_STARTED TESLA_CONNECTION_BLOCKED TESLA_CONNECTION_CLEANUP_FAILED TESLA_CONNECTION_STATE_CHANGED TESLA_CONNECTION_GATT_OBSERVATION'.split())
 PRODUCT_VOICE_DIAGNOSTIC_EVENT = 'PRODUCT_VOICE_DIAGNOSTIC'
 PRODUCT_EVENTS.add(PRODUCT_VOICE_DIAGNOSTIC_EVENT)
-PRODUCT_VOICE_OUTCOMES = {'PREPARED', 'EMPTY', 'GRAMMAR_NO_MATCH', 'ACCEPTED', 'FAILURE', 'SEALED', 'CLOSED'}
+PRODUCT_VOICE_OUTCOMES = {'PREPARED', 'EMPTY', 'GRAMMAR_NO_MATCH', 'TRUNCATED', 'ACCEPTED', 'FAILURE', 'SEALED', 'CLOSED'}
 PRODUCT_VOICE_BOOLS = ('modelReused', 'microphoneReleased', 'streamCleanupConfirmed', 'recognizerCleanupConfirmed')
 PRODUCT_VOICE_CAPTURE_KEYS = ('utteranceBytes', 'voicedBytes', 'suppressedOnsets',
     'silenceBytesAtEnd', 'captureMs', 'decodeMs', 'modelReused')
@@ -924,7 +924,7 @@ def connection_write(value, started, observed):
         return None
     safe = {
         'writeSequence': connection_number(value.get('writeSequence'), 1, 2**63-1),
-        'writeBusyRetryCount': connection_number(value.get('writeBusyRetryCount'), 0, 2),
+        'writeBusyRetryCount': connection_number(value.get('writeBusyRetryCount'), 0, 4),
         'writeException': allowed(value.get('writeException'), WRITE_EXCEPTIONS),
     }
     for key in ('writeType', 'writeRequestStatus', 'writeCallbackStatus'):
@@ -1240,7 +1240,7 @@ def approach_summary(value, wall, elapsed, clock_bad, version=9):
     if safe['writeSequence'] is not None and safe['writeSequence'] < 1:
         safe['writeSequence'] = None
     busy_retries = integer(value.get('writeBusyRetryCount')) if version >= 20 else None
-    safe['writeBusyRetryCount'] = busy_retries if busy_retries is not None and 0 <= busy_retries <= 2 else None
+    safe['writeBusyRetryCount'] = busy_retries if busy_retries is not None and 0 <= busy_retries <= 4 else None
     for key in WRITE_INTS:
         number = integer(value.get(key)) if version >= 10 else None
         safe[key] = number if number is not None and -(2**31) <= number < 2**31 else None

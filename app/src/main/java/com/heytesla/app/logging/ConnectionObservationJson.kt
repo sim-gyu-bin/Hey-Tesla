@@ -124,7 +124,7 @@ internal object ConnectionObservationJson {
         val requested = time(write.writeRequestedElapsedMs, operation, observed)
         val returned = time(write.writeReturnedElapsedMs, requested ?: operation, observed)
         append("{\"writeSequence\":").append(write.writeSequence?.takeIf { it > 0 })
-        append(",\"writeBusyRetryCount\":").append(write.writeBusyRetryCount?.takeIf { it in 0..2 })
+        append(",\"writeBusyRetryCount\":").append(write.writeBusyRetryCount?.takeIf { it in 0..4 })
         append(",\"writeType\":").append(write.writeType)
         append(",\"writePendingBefore\":").append(write.writePendingBefore)
         append(",\"writeRequestedElapsedMs\":").append(requested)

@@ -4,6 +4,8 @@ import android.Manifest
 import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -20,6 +22,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -27,6 +30,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.heytesla.app.BuildConfig
@@ -123,6 +128,27 @@ internal fun SettingsScreen(
                 if (expanded == SettingsDetail.VOICE) {
                     RelayDivider(start = 14)
                     SettingsDetailContent { ProductVoiceConsentSection(state, actions.setProductVoiceConsent) }
+                    RelayDivider(start = 14)
+                    SettingsDetailContent {
+                        val enabled = state.productHapticsEnabled
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
+                                value = enabled, enabled = !state.productHapticsPending,
+                                role = Role.Switch, onValueChange = actions.setProductHaptics,
+                            ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text("무터치 진동 안내", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                            Switch(checked = enabled, onCheckedChange = null, enabled = !state.productHapticsPending)
+                        }
+                        RowNote("짧게 한 번은 말할 준비, 두 번은 다시 말하기입니다. 진동이 끝난 뒤 말해 주세요.")
+                        RowNote("길게 한 번은 차량 응답, 두 번은 실패입니다. 실제로 열렸는지는 직접 확인하세요.")
+                        if (state.productHapticsPreferenceFailed) {
+                            Text("진동 설정을 읽거나 저장하지 못했어요. 다시 시도해 주세요.",
+                                color = MaterialTheme.colorScheme.error)
+                        }
+                    }
                 }
             }
             SectionHeader("앱·진단")

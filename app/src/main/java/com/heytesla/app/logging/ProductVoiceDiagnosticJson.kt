@@ -5,7 +5,7 @@ import com.heytesla.app.speech.product.ProductVoiceDiagnostic
 /** 제품 음성 수치만 투영한다. 정리 미확인을 정상 결과로 기록하지 않는다. */
 internal object ProductVoiceDiagnosticJson {
     const val EVENT = "PRODUCT_VOICE_DIAGNOSTIC"
-    private val outcomes = setOf("PREPARED", "EMPTY", "GRAMMAR_NO_MATCH", "ACCEPTED", "FAILURE", "SEALED", "CLOSED")
+    private val outcomes = setOf("PREPARED", "EMPTY", "GRAMMAR_NO_MATCH", "TRUNCATED", "ACCEPTED", "FAILURE", "SEALED", "CLOSED")
 
     fun appendTo(out: StringBuilder, diagnostic: ProductVoiceDiagnostic) = with(out) {
         val captureOutcome = diagnostic.outcome != "PREPARED" && diagnostic.outcome != "CLOSED"

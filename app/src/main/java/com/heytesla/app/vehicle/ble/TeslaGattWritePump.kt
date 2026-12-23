@@ -91,18 +91,19 @@ internal class TeslaGattWritePump(
         when {
             failure != null -> seal()
             status == 0 -> state = State.WAITING_CALLBACK
-            status == BUSY_STATUS && busyRetryCount < MAX_BUSY_RETRIES -> state = State.BUSY_WAIT
+            status == BUSY_STATUS && busyRetryCount < BUSY_RETRY_DELAYS_MS.size -> state = State.BUSY_WAIT
             else -> seal()
         }
     }
 
-    /** 100ms는 Tesla APK 값이 아닌 우리 제한값이다. 원 쓰기/회차 기한은 연장하지 않는다. */
+    /** 미접수 SDK 201만 재발급한다. 원 쓰기/회차 기한은 연장하지 않는다. */
     fun retryBusy(deadline: Long): Boolean {
         if (state != State.BUSY_WAIT || busyTask != null) return false
+        val delayMs = BUSY_RETRY_DELAYS_MS[busyRetryCount]
         val beforeAllowed = busyGeneration
         val permitted = allowed()
         if (beforeAllowed != busyGeneration) return false
-        if (!permitted || state != State.BUSY_WAIT || deadline - now() <= BUSY_DELAY_MS) {
+        if (!permitted || state != State.BUSY_WAIT || deadline - now() <= delayMs) {
             seal()
             return false
         }
@@ -123,7 +124,7 @@ internal class TeslaGattWritePump(
         }
         busyTask = task
         try {
-            if (postDelayed(task, BUSY_DELAY_MS)) return true
+            if (postDelayed(task, delayMs)) return true
         } catch (exception: Exception) {
             seal()
             throw exception
@@ -171,7 +172,6 @@ internal class TeslaGattWritePump(
 
     private companion object {
         const val BUSY_STATUS = 201
-        const val MAX_BUSY_RETRIES = 2
-        const val BUSY_DELAY_MS = 100L
+        val BUSY_RETRY_DELAYS_MS = longArrayOf(100L, 200L, 350L, 500L)
     }
 }

@@ -267,20 +267,20 @@ class TeslaApproachReadSummaryTest {
 
     @Test fun canceledBusyReissueKeepsLastSdkBusyWithoutInventingAnotherIssueOrCallback() {
         val actual = TeslaApproachReadSummary(
-            writeSequence = 2L, writeRequestStatus = 201, writeBusyRetryCount = 1,
+            writeSequence = 2L, writeRequestStatus = 201, writeBusyRetryCount = 3,
             writeRequestedElapsedMs = 110L, writeReturnedElapsedMs = 111L,
             writeDispatchQueued = false, writeDispatchElapsedMs = 110L,
         )
         val reservation = TeslaApproachReadSummary(
             writeSequence = 3L, writeRequestedElapsedMs = 210L,
-            writeDispatchQueued = true, writeBusyRetryCount = 1,
+            writeDispatchQueued = true, writeBusyRetryCount = 3,
         )
         val final = checkNotNull(sealedWriteObservation(actual, reservation))
         assertSame(actual, final)
         assertNull(completedNativeWriteObservation(final, reservation, 0, 212L))
         assertEquals(2L, final.writeSequence)
         assertEquals(201, final.writeRequestStatus)
-        assertEquals(1, final.writeBusyRetryCount)
+        assertEquals(3, final.writeBusyRetryCount)
         assertEquals(110L, final.writeDispatchElapsedMs)
         assertEquals(111L, final.writeReturnedElapsedMs)
         assertNull(final.writeCallbackStatus)
@@ -294,8 +294,13 @@ class TeslaApproachReadSummaryTest {
         assertTrue(encoded.contains("\"driveVerified\":false"))
         assertTrue(encoded.contains("\"outcome\":\"PARTIAL\""))
         assertTrue(encoded.contains("\"writeRequestStatus\":201"))
+        assertTrue(encoded.contains("\"writeBusyRetryCount\":3"))
         assertTrue(encoded.contains("\"writeCallbackStatus\":null"))
         assertTrue(encoded.contains("\"writeCallbackElapsedMs\":null"))
+        assertTrue(FieldJson.encode(record(final.copy(writeBusyRetryCount = 4)))
+            .contains("\"writeBusyRetryCount\":4"))
+        assertTrue(FieldJson.encode(record(final.copy(writeBusyRetryCount = 5)))
+            .contains("\"writeBusyRetryCount\":null"))
     }
 
     private fun record(summary: TeslaApproachReadSummary) = FieldRecord(

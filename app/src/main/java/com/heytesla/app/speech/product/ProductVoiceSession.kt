@@ -20,6 +20,7 @@ internal class ProductVoiceSession {
     private var recognizerReady = false
     private var closeReported = false
     private var captureClean = true
+    private var truncationRetries = 0
     private var gate: FrunkVoicePolicy? = null
     var microphoneReleased = true
         private set
@@ -77,6 +78,20 @@ internal class ProductVoiceSession {
         microphoneReleased = released
         captureClean = released && clean
         if (!captureClean) stop(CLEANUP_FAILED)
+    }
+
+    /** 잘린 PCM은 절대 인식하지 않는다. 같은 lease 안에서만 새 수집을 최대 두 번 허용한다. */
+    fun retryTruncated(status: ProductUtteranceBuffer.Status, failure: String?, blocked: String?): Boolean {
+        if (completed || audioPhase != AudioPhase.CAPTURED || status != ProductUtteranceBuffer.Status.TRUNCATED ||
+            failure != TRUNCATED || !microphoneReleased || !captureClean || !streamCleanupConfirmed ||
+            !recognizerReady || stopReason.get() != null) return false
+        if (blocked != null || truncationRetries >= 2) {
+            stop(blocked ?: TRUNCATED)
+            return false
+        }
+        truncationRetries++
+        audioPhase = AudioPhase.IDLE
+        return true
     }
 
     fun beginRecognition(): Boolean {
@@ -152,5 +167,6 @@ internal class ProductVoiceSession {
 
     companion object {
         const val CLEANUP_FAILED = "PRODUCT_VOICE_CLEANUP_FAILED_RESTART_REQUIRED"
+        const val TRUNCATED = "PRODUCT_VOICE_UTTERANCE_TRUNCATED"
     }
 }

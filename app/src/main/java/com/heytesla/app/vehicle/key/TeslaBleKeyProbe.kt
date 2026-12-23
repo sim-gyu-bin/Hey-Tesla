@@ -118,6 +118,11 @@ internal class TeslaBleKeyProbe(
                                         TeslaConnectionPreparationPhase.DRIVE -> TeslaConnectionStage.AUTHENTICATING
                                     }
                                 } else TeslaConnectionStage.CONNECTING)
+                            val stage = runtime.teslaConnectionState.value.stage
+                            if (stage == TeslaConnectionStage.WAKING_VEHICLE ||
+                                stage == TeslaConnectionStage.AUTHENTICATING) {
+                                runtime.preloadProductVoice(serviceConnection, token)
+                            }
                         }
                     }
                     publishServiceGatt(this@Operation, TeslaGattEvent.STAGE)
@@ -872,7 +877,10 @@ internal class TeslaBleKeyProbe(
             runtime.event("TESLA_FRUNK_FRESH_P_VERIFIED")
         }
         if (policy.commandSent && !before.frunkCommandSent) runtime.event("TESLA_FRUNK_COMMAND_SENT")
-        if (policy.commandAcknowledged && !before.frunkCommandAcknowledged) runtime.event("TESLA_FRUNK_COMMAND_ACKNOWLEDGED")
+        if (policy.commandAcknowledged && !before.frunkCommandAcknowledged) {
+            if (op.serviceConnection != null) runtime.productHaptics.acknowledged()
+            runtime.event("TESLA_FRUNK_COMMAND_ACKNOWLEDGED")
+        }
         if (policy.openObserved && !before.frunkOpenObserved) runtime.event("TESLA_FRUNK_OPEN_OBSERVED")
     }
     private fun stop(op: Operation, terminal: TeslaKeyStage, reason: String?) {
@@ -925,7 +933,13 @@ internal class TeslaBleKeyProbe(
         op.cleanupStarted = true
         op.vin.fill(0)
         op.associationAddress = null
-        op.session.close { failed -> completeCleanup(op, failed || op.connectUncertain) }
+        op.session.close { failed ->
+            val request = op.serviceConnection
+            if (request == null) completeCleanup(op, failed || op.connectUncertain)
+            else runtime.closeProductPreload(request) { modelsClean ->
+                completeCleanup(op, failed || op.connectUncertain || !modelsClean)
+            }
+        }
     }
 
     private fun completeCleanup(op: Operation, failed: Boolean) {

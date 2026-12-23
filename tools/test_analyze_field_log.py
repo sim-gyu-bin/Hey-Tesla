@@ -211,6 +211,13 @@ class ProductVoiceDiagnosticTests(unittest.TestCase):
         return record(version=39, event='TESLA_CONNECTION_STARTED',
             wallMs=BASE+offset, elapsedMs=1000+offset)
 
+    def test_truncation_is_counted_separately_without_authorizing_a_command(self):
+        report = parse(self.start(), self.row('TRUNCATED', decodeMs=None, recognizerCleanupConfirmed=False))
+        session, = report['productSessions']
+        self.assertEqual(session['voiceOutcomes'], {'TRUNCATED': 1})
+        self.assertEqual(session['commandAcceptedCount'], 0)
+        self.assertIsNone(report['productEvents'][1]['productVoiceDiagnostic']['decodeMs'])
+
     def test_only_dedicated_sanitized_outcomes_are_counted_without_granting_control(self):
         rows = [self.start(),
             self.row('PREPARED', 1, recognizerCleanupConfirmed=False),
@@ -1000,7 +1007,7 @@ class ConnectionObservationTests(unittest.TestCase):
                 'requestUuidMatches': True, 'toPresent': False, 'toRouteMatches': True,
                 'signedStatusPresent': False, 'signedMessageFault': 0, 'operationStatus': 0,
                 'bodySummary': secret, 'requestCorrelation': secret, 'requestUuid': secret},
-            write={'writeSequence': 0, 'writeBusyRetryCount': 3, 'writeType': True,
+            write={'writeSequence': 0, 'writeBusyRetryCount': 5, 'writeType': True,
                 'writeException': secret, 'writeDispatchQueued': 1, 'raw': secret})
         report = parse(row)
         self.assertNotIn(secret, json.dumps(report))
@@ -1021,6 +1028,16 @@ class ConnectionObservationTests(unittest.TestCase):
             report = parse(dict(row, connectionObservation=payload))
             self.assertEqual(report['connectionOperations'], [])
             self.assertNotIn(secret, json.dumps(report))
+
+    def test_connection_write_busy_retry_count_accepts_only_bounded_integers(self):
+        for count in (0, 1, 2, 3, 4, -1, 5, True, 4.0):
+            with self.subTest(count=count):
+                row = self.row('WRITE', write={'writeBusyRetryCount': count, 'writeRequestStatus': 201})
+                write = parse(row)['productEvents'][0]['connectionObservation']['write']
+                expected = count if type(count) is int and 0 <= count <= 4 else None
+                self.assertEqual(write['writeBusyRetryCount'], expected)
+                self.assertEqual(write['writeRequestStatus'], 201)
+                self.assertIsNone(write['writeCallbackStatus'])
 
     def test_invalid_timing_does_not_create_negative_latency_or_cross_operation_write(self):
         row = self.row('WRITE', 100, observedElapsedMs=1090, stageStartedElapsedMs=1100,
@@ -2972,13 +2989,13 @@ class AnalysisTests(unittest.TestCase):
 
     def test_v20_busy_retry_observation_rejects_invalid_and_legacy_values_without_claiming_success(self):
         for version in (19, 20):
-            for count in (0, 1, 2, -1, 3, True, 1.0, 'private-key-value', None):
+            for count in (0, 1, 2, 3, 4, -1, 5, True, 1.0, 'private-key-value', None):
                 with self.subTest(version=version, count=count):
                     row = dict(approach('TESLA_APPROACH_WRITE_RESULT',
                         writeBusyRetryCount=count, writeRequestStatus=201), version=version)
                     trial = parse(row)['trials'][0]
                     summary = trial['approachReadAttempts'][0]['lastSummary']
-                    expected = count if version == 20 and type(count) is int and 0 <= count <= 2 else None
+                    expected = count if version == 20 and type(count) is int and 0 <= count <= 4 else None
                     self.assertEqual(summary['writeBusyRetryCount'], expected)
                     self.assertEqual(summary['writeRequestStatus'], 201)
                     self.assertFalse(summary['bodyVerified'])

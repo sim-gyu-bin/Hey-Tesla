@@ -137,7 +137,7 @@ internal object TeslaApproachReadSummaryJson {
         append(",\"localClosed\":").append(summary.localClosed)
         append(",\"leaseRetained\":").append(summary.leaseRetained)
         append(",\"writeSequence\":").append(summary.writeSequence?.takeIf { it > 0 })
-        append(",\"writeBusyRetryCount\":").append(summary.writeBusyRetryCount?.takeIf { it in 0..2 })
+        append(",\"writeBusyRetryCount\":").append(summary.writeBusyRetryCount?.takeIf { it in 0..4 })
         append(",\"writeType\":").append(summary.writeType)
         append(",\"txProperties\":").append(summary.txProperties)
         append(",\"negotiatedMtu\":").append(summary.negotiatedMtu?.takeIf { it in 23..517 })

@@ -96,6 +96,28 @@ class VehicleServiceUiDeviceTest {
     }
 
     @Test
+    fun hapticSwitchDoesNotGrantConsentOrStartWork() {
+        val host = VehicleVinUiTestHost()
+        host.launch()
+        try {
+            host.await { !host.runtime.state.value.productHapticsPending }
+            assertTrue(host.runtime.state.value.productHapticsEnabled)
+            clickText("설정")
+            clickText("음성 프렁크")
+            for (enabled in listOf(false, true)) {
+                clickText("무터치 진동 안내")
+                host.await { !host.runtime.state.value.productHapticsPending &&
+                    host.runtime.state.value.productHapticsEnabled == enabled }
+                instrumentation.runOnMainSync {
+                    assertFalse(host.runtime.state.value.productHapticsPreferenceFailed)
+                    assertFalse(host.runtime.state.value.productVoiceConsent)
+                    assertNoRadioOrAudioWork(host.runtime)
+                }
+            }
+        } finally { host.close() }
+    }
+
+    @Test
     fun restoredOnAndDismissedConsentNeverGrantMicrophoneConsent() {
         val host = VehicleVinUiTestHost(initiallyEnabledService = true)
         host.launch()

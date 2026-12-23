@@ -28,6 +28,7 @@ internal object ProductMicCapture {
         utterance: ProductUtteranceBuffer,
         now: () -> Long,
         stopped: AtomicReference<String?>,
+        beforeStart: suspend () -> Boolean,
         onListening: suspend () -> Unit,
     ): ProductCaptureResult = withContext(Dispatchers.IO) {
         var record: AudioRecord? = null
@@ -67,7 +68,7 @@ internal object ProductMicCapture {
                 callbackMayBeRegistered = true
                 audio.registerAudioRecordingCallback(context.mainExecutor, observer)
                 safetyReason(context, audioManager)?.let { stopped.compareAndSet(null, it) }
-                if (stopped.get() == null) {
+                if (stopped.get() == null && beforeStart() && stopped.get() == null) {
                     audio.startRecording()
                     check(audio.recordingState == AudioRecord.RECORDSTATE_RECORDING)
                     if (audio.activeRecordingConfiguration?.isClientSilenced == true) {
@@ -87,7 +88,7 @@ internal object ProductMicCapture {
                         if (stopped.get() != null) break
                         when (utterance.checkTime(observedAt)) {
                             ProductUtteranceBuffer.Status.TRUNCATED -> {
-                                failure = "PRODUCT_VOICE_UTTERANCE_TRUNCATED"
+                                failure = ProductVoiceSession.TRUNCATED
                                 break
                             }
                             ProductUtteranceBuffer.Status.CLOCK_REVERSED -> {
@@ -106,7 +107,7 @@ internal object ProductMicCapture {
                         when (status) {
                             ProductUtteranceBuffer.Status.OBSERVED -> break
                             ProductUtteranceBuffer.Status.TRUNCATED -> {
-                                failure = "PRODUCT_VOICE_UTTERANCE_TRUNCATED"
+                                failure = ProductVoiceSession.TRUNCATED
                                 break
                             }
                             ProductUtteranceBuffer.Status.CLOCK_REVERSED -> {

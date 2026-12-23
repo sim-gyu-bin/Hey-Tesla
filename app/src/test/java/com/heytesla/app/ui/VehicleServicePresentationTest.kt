@@ -25,6 +25,7 @@ class VehicleServicePresentationTest {
         for ((outcome, expected) in listOf(
             "GRAMMAR_NO_MATCH" to "명령 불일치 · 음성 대기",
             "EMPTY" to "음성 확인 안 됨 · 음성 대기",
+            "TRUNCATED" to "발화 잘림 · 다시 말해 주세요",
         )) {
             val current = listening().copy(productVoiceRecognitionOutcome = outcome)
             val result = vehicleServicePresentation(current)

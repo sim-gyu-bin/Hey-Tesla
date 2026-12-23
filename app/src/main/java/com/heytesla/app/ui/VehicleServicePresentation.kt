@@ -153,7 +153,7 @@ internal fun vehicleServicePresentation(state: DiagnosticState): VehicleServiceP
     return when (voice.stage) {
         ProductVoiceStage.LISTENING -> status(VehicleServiceStatus.LISTENING,
             "음성 대기", when (state.productVoiceRecognitionOutcome) {
-                "GRAMMAR_NO_MATCH", "EMPTY" ->
+                "GRAMMAR_NO_MATCH", "EMPTY", "TRUNCATED" ->
                     "${productVoiceListeningText(state.productVoiceRecognitionOutcome)} · 앱 키 인증·P 확인"
                 else -> "앱 키 인증·P 확인"
             })
@@ -171,6 +171,7 @@ internal fun vehicleServiceNotificationText(state: DiagnosticState): String = ve
 private fun productVoiceListeningText(outcome: String?): String = when (outcome) {
     "GRAMMAR_NO_MATCH" -> "명령 불일치 · 음성 대기"
     "EMPTY" -> "음성 확인 안 됨 · 음성 대기"
+    "TRUNCATED" -> "발화 잘림 · 다시 말해 주세요"
     else -> "마이크 음성 대기 중"
 }
 

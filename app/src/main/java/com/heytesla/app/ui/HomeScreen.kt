@@ -254,6 +254,7 @@ private enum class VoiceResultVerdict(val short: String, val explanation: String
     ACCEPTED("문장 인정 · 실행 별개", "명령 문장 인정 · 차량 실행 결과 아님", CoolBlue),
     GRAMMAR_NO_MATCH("명령 불일치", "명령 불일치", SecondaryText),
     EMPTY("빈 결과", "빈 인식 결과 · 명령 불일치", SecondaryText),
+    TRUNCATED("발화 잘림", "길이 제한으로 인식하지 않음", SecondaryText),
     SEALED("회차 중단", "음성 회차 중단 · 명령 실행 허가 아님", Coral),
     FAILURE("처리 실패", "음성 처리 실패 · 명령 실행 허가 아님", Coral),
     UNKNOWN("확인 안 됨", "인식 판정 확인 안 됨", SecondaryText),
@@ -263,6 +264,7 @@ private fun ProductVoiceTranscriptRecord.verdict() = when (diagnostic.outcome) {
     "ACCEPTED" -> VoiceResultVerdict.ACCEPTED
     "GRAMMAR_NO_MATCH" -> VoiceResultVerdict.GRAMMAR_NO_MATCH
     "EMPTY" -> VoiceResultVerdict.EMPTY
+    "TRUNCATED" -> VoiceResultVerdict.TRUNCATED
     "SEALED" -> VoiceResultVerdict.SEALED
     "FAILURE" -> VoiceResultVerdict.FAILURE
     else -> VoiceResultVerdict.UNKNOWN

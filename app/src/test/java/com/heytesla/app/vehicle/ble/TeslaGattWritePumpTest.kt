@@ -166,11 +166,15 @@ class TeslaGattWritePumpTest {
         assertFalse(h.pump.beginDescriptor(true))
         assertFalse(h.pump.retryBusy(h.deadline))
         assertEquals(TeslaGattWriteCompletion.IGNORED, h.pump.completeWrite(0))
+        repeat(3) {
+            h.runBusy()
+            assertEquals(TeslaGattWriteCompletion.IGNORED, h.pump.completeWrite(0))
+        }
         h.sdkStatus = 0
         h.runBusy()
-        assertEquals(100L, h.now)
-        assertEquals(2, h.submissions)
-        assertEquals(1, h.pump.busyRetryCount)
+        assertEquals(1_150L, h.now)
+        assertEquals(5, h.submissions)
+        assertEquals(4, h.pump.busyRetryCount)
         assertEquals(0, h.observedRequestStatus)
         assertTrue(h.pump.writePending)
         assertFalse(h.pump.retryBusy(h.deadline))
@@ -181,16 +185,17 @@ class TeslaGattWritePumpTest {
         assertEquals(0, h.pump.busyRetryCount)
     }
 
-    @Test fun threeBusyRejectionsSealWithoutFourthSdkIssueOrLateCompletion() {
+    @Test fun fifthBusyRejectionSealsWithoutSixthSdkIssueOrLateCompletion() {
         val h = Harness(sdkStatus = 201)
         assertTrue(h.pump.queue())
         h.runNext()
-        h.runBusy()
-        assertEquals(2, h.submissions)
-        assertEquals(1, h.pump.busyRetryCount)
-        h.runBusy()
-        assertEquals(3, h.submissions)
-        assertEquals(2, h.pump.busyRetryCount)
+        for ((index, delay) in listOf(100L, 200L, 350L, 500L).withIndex()) {
+            assertEquals(h.now + delay, h.busyTasks.single().due)
+            assertEquals(TeslaGattWriteCompletion.IGNORED, h.pump.completeWrite(0))
+            h.runBusy()
+            assertEquals(index + 2, h.submissions)
+            assertEquals(index + 1, h.pump.busyRetryCount)
+        }
         assertEquals(201, h.observedRequestStatus)
         assertFalse(h.pump.queued)
         assertFalse(h.pump.writePending)
@@ -296,16 +301,29 @@ class TeslaGattWritePumpTest {
         }
     }
 
-    @Test fun busyDelayMustFitBeforeOriginalDeadline() {
-        val h = Harness(sdkStatus = 201)
-        h.now = h.deadline - 100L
-        assertTrue(h.pump.queue())
-        h.runNext()
-        assertTrue(h.busyTasks.isEmpty())
-        assertFalse(h.pump.retryBusy(h.deadline))
-        assertFalse(h.pump.queue())
-        assertEquals(1, h.submissions)
-        assertEquals(0, h.pump.busyRetryCount)
+    @Test fun eachBusyDelayMustFitStrictlyBeforeOriginalDeadline() {
+        for ((index, elapsed) in listOf(100L, 300L, 650L, 1_150L).withIndex()) {
+            for (remaining in listOf(0L, 1L)) {
+                val h = Harness(sdkStatus = 201)
+                h.deadline = elapsed + remaining
+                assertTrue(h.pump.queue())
+                h.runNext()
+                repeat(index) { h.runBusy() }
+                if (remaining == 1L) {
+                    h.sdkStatus = 0
+                    h.runBusy()
+                    assertEquals(index + 2, h.submissions)
+                    assertEquals(index + 1, h.pump.busyRetryCount)
+                    assertEquals(TeslaGattWriteCompletion.SUCCEEDED, h.pump.completeWrite(0))
+                } else {
+                    assertTrue(h.busyTasks.isEmpty())
+                    assertFalse(h.pump.retryBusy(h.deadline))
+                    assertFalse(h.pump.queue())
+                    assertEquals(index + 1, h.submissions)
+                    assertEquals(index, h.pump.busyRetryCount)
+                }
+            }
+        }
     }
 
     @Test fun consumedBusyGenerationCannotAccelerateNextReservation() {
@@ -315,7 +333,7 @@ class TeslaGattWritePumpTest {
         val first = h.busyTasks.first().task
         h.runBusy()
         assertEquals(2, h.submissions)
-        assertEquals(200L, h.busyTasks.first().due)
+        assertEquals(300L, h.busyTasks.first().due)
         first.run()
         assertEquals(2, h.submissions)
         assertEquals(1, h.pump.busyRetryCount)

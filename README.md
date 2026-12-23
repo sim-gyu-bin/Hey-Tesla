@@ -111,7 +111,7 @@ Android16/API36 이상, JDK21 기반 빌드다. 빌드·설치·합성 결과는
 ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug --no-daemon
 ```
 
-**모델 준비 대상은 호스트의 `0.92.0`(`versionCode=92`) 빌드다.** 폰 설치본은 `0.91.0`(`versionCode=91`)으로, 이번 작업에서 업데이트하지 않았다. 호스트에서 모델을 준비해도 폰 설치본은 바뀌지 않는다.
+**모델 준비 대상은 호스트의 `0.93.0`(`versionCode=93`) 빌드다.** 폰 설치본은 `0.91.0`(`versionCode=91`)으로, 이번 작업에서 업데이트하지 않았다. 호스트에서 모델을 준비해도 폰 설치본은 바뀌지 않는다.
 
 기존 sherpa-onnx 1.13.8 AAR(`.local-models/sherpa-onnx-1.13.8.aar`)과 한국어 Zipformer asset(`.local-models/sherpa-assets/zipformer-ko/`)은 그대로 두고 Silero VAD asset(`.local-models/sherpa-assets/silero-vad/silero_vad.int8.onnx`)을 추가한다. `.local-models/`는 Git에서 제외된다.
 

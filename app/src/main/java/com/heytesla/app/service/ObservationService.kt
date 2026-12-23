@@ -434,6 +434,7 @@ class ObservationService : Service() {
         if (policy.currentAttempt != attempt) return
         val wakeReleased = releaseWakeLock()
         val retained = leaseRetained || !wakeReleased
+        runtime.productHaptics.finished(retained || state.status != BleProbeStatus.COMPLETE)
         serviceConnectionRequest?.takeIf { it.attempt == attempt }?.clear()
         if (!retained) serviceConnectionRequest = null
         serviceConnectionPauseConfirmed = false

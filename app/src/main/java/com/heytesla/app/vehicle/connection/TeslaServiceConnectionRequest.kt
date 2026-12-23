@@ -1,6 +1,7 @@
 package com.heytesla.app.vehicle.connection
 
 import com.heytesla.app.ObservationService
+import com.heytesla.app.speech.product.ProductVoicePreload
 import com.heytesla.app.vehicle.detection.BleFieldTrialPolicy
 
 import android.bluetooth.BluetoothDevice
@@ -16,6 +17,7 @@ internal class TeslaServiceConnectionRequest(
     val sourceTimestampNanos: Long,
     val deadline: Long,
 ) {
+    val voicePreload = ProductVoicePreload()
     var device: BluetoothDevice? = device
         private set
     var monitoring = false

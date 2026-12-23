@@ -79,6 +79,7 @@ internal class ProductUtteranceBuffer(private val vad: ProductVad) {
                 ProductVad.State.QUIET -> Unit
                 ProductVad.State.SPEECH -> if (status == Status.WAITING) {
                     startedAt = windowStarts[if (starts < windowStarts.size) 0 else nextStart]
+                    bytes = prefixBytes
                     if (checkTime(now) == Status.TRUNCATED) return status
                     val target = ByteArray(MAX_BYTES)
                     val from = if (prefixBytes == prefix.size) prefixNext else 0
@@ -87,7 +88,6 @@ internal class ProductUtteranceBuffer(private val vad: ProductVad) {
                     prefix.copyInto(target, first, 0, prefixBytes - first)
                     prefix.fill(0)
                     pcm = target
-                    bytes = prefixBytes
                     status = Status.CAPTURING
                 }
                 ProductVad.State.END -> {

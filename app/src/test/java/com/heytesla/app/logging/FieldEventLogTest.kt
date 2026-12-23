@@ -370,7 +370,7 @@ class FieldEventLogTest {
             rxProtocolReceivedElapsedMs = 400, rxProtocolObservedElapsedMs = 399,
             rxNotificationCount = -1, rxFrameCount = null, rxProtocolCount = 0,
             rxNotificationFrameCount = 17, rxDecoderIncomplete = false,
-            write = TeslaApproachReadSummary(writeSequence = 0, writeBusyRetryCount = 3,
+            write = TeslaApproachReadSummary(writeSequence = 0, writeBusyRetryCount = 5,
                 writeRequestedElapsedMs = 200, writeReturnedElapsedMs = 199,
                 writeCallbackElapsedMs = -1, writeDispatchElapsedMs = 199,
                 writePendingBefore = false, writeDispatchQueued = false),
@@ -423,9 +423,9 @@ class FieldEventLogTest {
         val queued = TeslaApproachReadSummary(writeSequence = 1, writeRequestedElapsedMs = 200,
             writeDispatchQueued = true, writePendingBefore = false)
         val rejected = queued.copy(writeDispatchQueued = false, writeDispatchElapsedMs = 201,
-            writeReturnedElapsedMs = 202, writeRequestStatus = 201, writeBusyRetryCount = 0)
+            writeReturnedElapsedMs = 202, writeRequestStatus = 201, writeBusyRetryCount = 3)
         val callbackFailed = rejected.copy(writeSequence = 2, writeRequestStatus = 0,
-            writeCallbackStatus = 133, writeCallbackElapsedMs = 203)
+            writeBusyRetryCount = 4, writeCallbackStatus = 133, writeCallbackElapsedMs = 203)
         for (write in listOf(queued, rejected, callbackFailed)) {
             assertTrue(sink.enqueue(record("TESLA_CONNECTION_GATT_OBSERVATION").copy(
                 connectionObservation = connectionObservationFixture().copy(event = TeslaGattEvent.WRITE,
@@ -436,8 +436,10 @@ class FieldEventLogTest {
         assertTrue(rows[0].contains("\"writeDispatchQueued\":true,\"writeDispatchElapsedMs\":null"))
         assertTrue(rows[0].contains("\"writeRequestStatus\":null"))
         assertTrue(rows[1].contains("\"writeRequestStatus\":201"))
+        assertTrue(rows[1].contains("\"writeBusyRetryCount\":3"))
         assertTrue(rows[1].contains("\"writeCallbackStatus\":null"))
         assertTrue(rows[2].contains("\"writeRequestStatus\":0"))
+        assertTrue(rows[2].contains("\"writeBusyRetryCount\":4"))
         assertTrue(rows[2].contains("\"writeCallbackStatus\":133"))
         for (row in rows) {
             assertTrue(row.contains("\"rxResponse\":null"))

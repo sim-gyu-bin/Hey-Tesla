@@ -17,6 +17,8 @@ class TeslaGattWriteBusyDeviceTest {
     @Test fun busyDelayBoundAndCancellationOnMainHandler() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val handler = Handler(Looper.getMainLooper())
+        val delays = longArrayOf(100L, 200L, 350L, 500L)
+        val maxCalls = delays.size + 1
         for (mode in listOf("accepted", "exhausted", "canceled")) {
             val barrierPassed = CountDownLatch(1)
             val barrier = Runnable { barrierPassed.countDown() }
@@ -38,7 +40,7 @@ class TeslaGattWriteBusyDeviceTest {
                         submit = {
                             assertTrue(pump.markWriteIssued())
                             issuedAt.add(SystemClock.elapsedRealtime())
-                            val status = if (mode == "accepted" && issuedAt.size == 2) 0 else 201
+                            val status = if (mode == "accepted" && issuedAt.size == maxCalls) 0 else 201
                             pump.recordWriteResult(status)
                             if (status == 0) {
                                 assertFalse(pump.retryBusy(deadline))
@@ -49,10 +51,10 @@ class TeslaGattWriteBusyDeviceTest {
                                 })
                             } else {
                                 assertEquals(TeslaGattWriteCompletion.IGNORED, pump.completeWrite(0))
-                                assertEquals(issuedAt.size < 3, pump.retryBusy(deadline))
+                                assertEquals(issuedAt.size < maxCalls, pump.retryBusy(deadline))
                                 if (mode == "canceled") pump.seal()
                             }
-                            if (status == 0 || issuedAt.size == 3 || mode == "canceled") {
+                            if (status == 0 || issuedAt.size == maxCalls || mode == "canceled") {
                                 check(handler.postDelayed(barrier, 150L))
                             }
                         },
@@ -63,11 +65,13 @@ class TeslaGattWriteBusyDeviceTest {
                 }
                 assertTrue(barrierPassed.await(5, TimeUnit.SECONDS))
                 instrumentation.runOnMainSync {
-                    val expectedCalls = when (mode) { "accepted" -> 2; "exhausted" -> 3; else -> 1 }
+                    val expectedCalls = if (mode == "canceled") 1 else maxCalls
                     assertEquals(expectedCalls, issuedAt.size)
                     assertEquals(expectedCalls - 1, pump.busyRetryCount)
                     assertEquals(if (mode == "accepted") 1 else 0, completions)
-                    for (index in 1 until issuedAt.size) assertTrue(issuedAt[index] - issuedAt[index - 1] >= 100L)
+                    for (index in 1 until issuedAt.size) {
+                        assertTrue(issuedAt[index] - issuedAt[index - 1] >= delays[index - 1])
+                    }
                     assertFalse(pump.retryBusy(deadline))
                     if (mode != "accepted") assertFalse(pump.queue())
                     println("WRITE_BUSY_HANDLER mode=$mode calls=${issuedAt.size} retries=${pump.busyRetryCount} completions=$completions")

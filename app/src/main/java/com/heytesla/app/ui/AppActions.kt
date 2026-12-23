@@ -14,6 +14,7 @@ internal class AppActions(
     val setVehicleServiceEnabled: (Boolean) -> Unit,
     val vehicleServiceBlockedReason: () -> String?,
     val setProductVoiceConsent: (Boolean) -> Unit,
+    val setProductHaptics: (Boolean) -> Unit,
     val refresh: () -> Unit,
     val startMicrophone: () -> Unit,
     val stopSession: () -> Unit,

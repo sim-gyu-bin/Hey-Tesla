@@ -39,6 +39,65 @@ class ProductVoiceSessionTest {
         session.recognizerClosed(KoreanSpeechCleanup(streamClean, engineClean, 1))
     }
 
+    @Test fun twoTruncatedCapturesCanRestartButOrdinarySpeechDoesNotResetTheLeaseBudget() {
+        val session = prepared()
+        repeat(3) { index ->
+            assertTrue(session.beginCapture())
+            session.captureFinished(true, true)
+            val retry = session.retryTruncated(ProductUtteranceBuffer.Status.TRUNCATED,
+                ProductVoiceSession.TRUNCATED, null)
+            assertEquals(index < 2, retry)
+            assertFalse(session.beginRecognition())
+            assertEquals(index < 2, session.canCapture)
+            if (index == 0) {
+                recognizing(session)
+                assertEquals(ProductVoiceSession.Decision.WAIT, command(session, text = ""))
+            }
+        }
+        closed(session)
+        val completion = requireNotNull(session.complete(3000))
+        assertTrue(completion.cleanupConfirmed)
+        assertEquals(ProductVoiceSession.TRUNCATED, completion.reason)
+        assertNull(completion.gate)
+    }
+
+    @Test fun lostReadinessUnreleasedAudioOrAnyOtherCaptureFailureCannotRestart() {
+        for (reason in listOf("P_LOST", "DISABLED", "ASSISTANT_UNAVAILABLE", "MIC_PERMISSION_REVOKED")) {
+            val session = prepared()
+            session.beginCapture()
+            session.captureFinished(true, true)
+            assertFalse(session.retryTruncated(ProductUtteranceBuffer.Status.TRUNCATED,
+                ProductVoiceSession.TRUNCATED, reason))
+            assertFalse(session.canCapture)
+            assertFalse(session.beginRecognition())
+            closed(session)
+            assertEquals(reason, requireNotNull(session.complete(3000)).reason)
+        }
+        for (failure in listOf("INPUT_SILENCED", "MIC_PERMISSION_REVOKED", "AUDIO_READ_FAILED")) {
+            val session = prepared()
+            session.beginCapture()
+            session.captureFinished(true, true)
+            assertFalse(session.retryTruncated(ProductUtteranceBuffer.Status.TRUNCATED, failure, null))
+            assertFalse(session.canCapture)
+        }
+        for (status in listOf(ProductUtteranceBuffer.Status.REJECTED, ProductUtteranceBuffer.Status.CLOCK_REVERSED)) {
+            val session = prepared()
+            session.beginCapture()
+            session.captureFinished(true, true)
+            assertFalse(session.retryTruncated(status, ProductVoiceSession.TRUNCATED, null))
+            assertFalse(session.canCapture)
+        }
+        for (released in listOf(false, true)) {
+            val session = prepared()
+            session.beginCapture()
+            session.captureFinished(released, false)
+            assertFalse(session.retryTruncated(ProductUtteranceBuffer.Status.TRUNCATED,
+                ProductVoiceSession.TRUNCATED, null))
+            closed(session)
+            assertEquals(ProductVoiceSession.CLEANUP_FAILED, requireNotNull(session.complete(3000)).reason)
+        }
+    }
+
     @Test fun captureRequiresPreparationAndFullCloseIsRequiredBeforeSingleUseHandoff() {
         val session = prepared()
         assertFalse(session.cleanupConfirmed)

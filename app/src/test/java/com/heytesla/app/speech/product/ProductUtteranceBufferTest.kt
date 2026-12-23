@@ -151,7 +151,9 @@ class ProductUtteranceBufferTest {
         val pending = feed(data, size = data.size - 2)
         assertEquals(0L, pending.startedAt)
         assertEquals(Status.CAPTURING, pending.checkTime(9999))
+        val previouslyCaptured = requireNotNull(pending.pcm)
         assertEquals(Status.TRUNCATED, pending.append(data, 2, 10_000))
+        assertTrue(previouslyCaptured.all { it == 0.toByte() })
         assertFalse(pending.verify())
         assertNull(pending.pcm)
     }

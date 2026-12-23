@@ -41,6 +41,34 @@ internal object TeslaGattDeadlinePeerScenarios {
                 }
             })
         }
+        add("sdk201-original-ten-second-protocol-deadline-forbids-final-chunk-reissue" to {
+            VehiclePeerHarness(OfficialTeslaPeer(autoHandshake = false)).use { h ->
+                h.session.negotiatedMtu(23)
+                h.autoCallbacks = false
+                h.start()
+                val stage = h.session.stageDeadline
+                check(stage == h.clock.elapsed + 10_000 && h.sdkWrites.single().status == 0)
+                h.advance(4_000)
+                check(h.completeOne() && h.sdkWrites.size == 2 && h.sdkWrites.last().status == 0)
+                h.advance(4_000)
+                h.sdkStatus = 201
+                check(h.completeOne() && h.sdkWrites.size == 3 && h.sdkWrites.last().status == 201)
+                val write = h.session.writeDeadline
+                check(write > stage && h.session.stageDeadline == stage)
+                for (delay in listOf(100L, 200L, 350L)) h.advance(delay)
+                check(h.sdkWrites.size == 6 && h.session.writePump.queued)
+                check(h.session.writeDeadline == write && h.session.stageDeadline == stage)
+                val busy = h.sdkWrites.drop(2)
+                check(busy.all { it.status == 201 && it.bytes.contentEquals(busy.first().bytes) })
+                h.beforeWriteIssued = { h.clock.elapsed = stage }
+                h.sdkStatus = 0; h.advance(500)
+                check(h.session.sealed && h.stopCount == 1 && h.stopStage == TeslaKeyStage.TIMED_OUT)
+                check(h.gattObservations.last().deadlineCause == TeslaGattDeadlineCause.PROTOCOL_STAGE)
+                check(h.session.lastWrite?.writeBusyRetryCount == 3)
+                h.completeAll(); h.advance(30_000)
+                check(h.sdkWrites.size == 6 && h.handshakes.isEmpty() && h.requests.isEmpty())
+            }
+        })
         for (loss in listOf("off", "owner", "permission")) {
             add("$loss-at-deadline-keeps-original-owner-reason-and-no-invented-timeout" to {
                 VehiclePeerHarness(OfficialTeslaPeer(autoHandshake = false)).use { h ->

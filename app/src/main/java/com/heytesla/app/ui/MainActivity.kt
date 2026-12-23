@@ -129,6 +129,7 @@ class MainActivity : ComponentActivity() {
             setVehicleServiceEnabled = ::setVehicleServiceEnabled,
             vehicleServiceBlockedReason = ::vehicleServiceBlockedReason,
             setProductVoiceConsent = runtime::setProductVoiceConsent,
+            setProductHaptics = runtime::setProductHaptics,
             refresh = runtime::refresh,
             startMicrophone = { if (cancelSupportForStart()) runtime.manualStart(this) },
             stopSession = {

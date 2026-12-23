@@ -25,6 +25,8 @@ internal class ProductVoiceController(
     context: Context,
     private val now: () -> Long,
     private val allowed: () -> String?,
+    private val haptics: ProductVoiceHaptics,
+    private val takeModels: suspend () -> ProductVoiceModels.Preparation?,
     private val onState: (ProductVoiceState) -> Unit,
     private val onFinished: (ProductVoiceCompletion) -> Unit,
     private val onDiagnostic: (ProductVoiceDiagnostic, String?, String?) -> Unit = { _, _, _ -> },
@@ -86,8 +88,11 @@ internal class ProductVoiceController(
                 }
             }
             if (checkAllowed() != null || !session.beginPreparation()) return
-            val preparation = withContext(Dispatchers.Default) {
-                ProductVoiceModels.prepare(app.assets, now) { session.stopReason.get() != null }
+            val preparation = takeModels()
+            if (preparation == null) {
+                checkAllowed()
+                session.preparationFinished(false, true, KoreanSpeechFailure.CANCELED)
+                return
             }
             owner = preparation.owner
             loadMs = preparation.loadMs
@@ -102,6 +107,7 @@ internal class ProductVoiceController(
                 streamCleanupConfirmed = session.streamCleanupConfirmed,
                 recognizerCleanupConfirmed = session.recognizerCleanupConfirmed))
             val prepared = requireNotNull(owner)
+            var retry = false
             while (session.stopReason.get() == null) {
                 publish(ProductVoiceState(ProductVoiceStage.PREPARING))
                 if (checkAllowed() != null || !session.beginCapture()) break
@@ -110,14 +116,35 @@ internal class ProductVoiceController(
                 var captureMs: Long? = null
                 var result: KoreanSpeechStreamResult? = null
                 var decision: ProductVoiceSession.Decision? = null
+                var truncated = false
                 try {
-                    val captured = ProductMicCapture.capture(app, audioManager, utterance, now, session.stopReason) {
+                    val captured = ProductMicCapture.capture(app, audioManager, utterance, now, session.stopReason,
+                        beforeStart = {
+                            withContext(Dispatchers.Main.immediate) {
+                                haptics.beforeRecording(retry, allowed = { checkAllowed() == null })
+                            }
+                        }) {
                         withContext(Dispatchers.Main.immediate) {
                             if (checkAllowed() == null) publish(ProductVoiceState(ProductVoiceStage.LISTENING))
                         }
                     }
                     captureMs = elapsed(captureStarted)
                     session.captureFinished(captured.microphoneReleased, captured.cleanupConfirmed)
+                    truncated = utterance.status == ProductUtteranceBuffer.Status.TRUNCATED &&
+                        captured.failure == ProductVoiceSession.TRUNCATED
+                    if (truncated) {
+                        val blocked = checkAllowed()
+                        if (session.retryTruncated(utterance.status, captured.failure, blocked)) {
+                            // finally의 잘림 진단이 이전 LISTENING에 붙어 조기 재발화 안내가 되지 않게 한다.
+                            publish(ProductVoiceState(ProductVoiceStage.PREPARING))
+                            retry = true
+                            continue
+                        }
+                        if (blocked == null) terminalStage = ProductVoiceStage.FAILED
+                        session.stop(ProductVoiceSession.TRUNCATED)
+                        publish(ProductVoiceState(ProductVoiceStage.STOPPING, session.stopReason.get()))
+                        break
+                    }
                     if (captured.failure != null) {
                         if (session.stopReason.get() == null) terminalStage = ProductVoiceStage.FAILED
                         session.stop(captured.failure)
@@ -151,6 +178,7 @@ internal class ProductVoiceController(
                     }
                     decision = session.acceptRecognition(decoded, utterance.bytes, startedAt, now())
                     if (decision != ProductVoiceSession.Decision.WAIT) break
+                    retry = true
                 } catch (failure: Exception) {
                     terminalStage = ProductVoiceStage.FAILED
                     session.stop("PRODUCT_VOICE_FAILED")
@@ -164,6 +192,7 @@ internal class ProductVoiceController(
                     val decoded = result
                     val stillAllowed = checkAllowed() == null
                     val outcome = when {
+                        truncated -> "TRUNCATED"
                         decision == ProductVoiceSession.Decision.ACCEPTED -> "ACCEPTED"
                         decision == ProductVoiceSession.Decision.WAIT && stillAllowed -> if (
                             SpeechCommandParser.normalize(requireNotNull(decoded?.text)).isEmpty()
@@ -189,6 +218,7 @@ internal class ProductVoiceController(
                             decision == ProductVoiceSession.Decision.WAIT && stillAllowed
                         }
                         val reason = when (outcome) {
+                            "TRUNCATED" -> ProductVoiceSession.TRUNCATED
                             "EMPTY" -> "FRUNK_VOICE_EMPTY"
                             "GRAMMAR_NO_MATCH" -> "FRUNK_VOICE_GRAMMAR_NO_MATCH"
                             else -> session.stopReason.get()
