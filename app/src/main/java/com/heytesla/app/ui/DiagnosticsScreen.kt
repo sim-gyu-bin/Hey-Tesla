@@ -107,7 +107,7 @@ internal fun DiagnosticsScreen(
         }
         Column(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 16.dp),
+                .padding(vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
             if (serviceOwned || productCleanupUncertain(state)) {
@@ -263,7 +263,7 @@ internal fun TeslaKeyRegistrationScreen(
 ) {
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 24.dp),
+            .padding(vertical = 24.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
         if (serviceOwned || productCleanupUncertain(state)) {
@@ -1196,7 +1196,7 @@ private fun EventDiagnostics(state: DiagnosticState, actions: AppActions) {
             Text("RAM에는 최근 32건까지 남으며 프로세스가 끝나면 사라집니다.", style = MaterialTheme.typography.bodySmall)
             RelayPanel {
                 state.events.forEachIndexed { index, event ->
-                    if (index > 0) RelayDivider(14)
+                    if (index > 0) RelayDivider(start = 14)
                     Text(event, modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
                         style = MaterialTheme.typography.bodySmall)
                 }

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -49,7 +50,7 @@ internal fun VehicleRelayHero(model: HomeRelayPresentation) {
         label = "ambient light",
     ) else null
     val tint = relayColor(model)
-    Box(Modifier.fillMaxWidth().aspectRatio(1.5f).drawWithCache {
+    Box(Modifier.sizeIn(maxWidth = 342.dp).fillMaxWidth().aspectRatio(1200f / 737f).drawWithCache {
         val glow = Brush.radialGradient(
             .0f to tint.copy(alpha = .19f),
             .52f to tint.copy(alpha = .08f),

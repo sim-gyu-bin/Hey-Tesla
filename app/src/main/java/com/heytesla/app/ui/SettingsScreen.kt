@@ -55,7 +55,7 @@ internal fun SettingsScreen(
             .fillMaxSize()
             .imePadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 16.dp),
+            .padding(vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         val presentation = vehicleServicePresentation(state)
@@ -92,15 +92,15 @@ internal fun SettingsScreen(
                 }, AppSymbol.VEHICLE, expanded = expanded == SettingsDetail.VEHICLE,
                     onClick = { toggle(SettingsDetail.VEHICLE) })
                 if (expanded == SettingsDetail.VEHICLE) {
-                    RelayDivider(14)
+                    RelayDivider(start = 14)
                     SettingsDetailContent {
                         Text("시스템 차량 등록", style = MaterialTheme.typography.titleMedium)
                         VehicleDetail(state.associationCount, state.vehicleVin,
                             actions.vehicleVinChangeBlockedReason(), actions.associateVehicle)
                     }
-                    RelayDivider(14)
+                    RelayDivider(start = 14)
                     SettingsDetailContent { VehicleVinSection(state.vehicleVin, actions) }
-                    RelayDivider(14)
+                    RelayDivider(start = 14)
                     AppRow("차량에 앱 키 등록", "키카드로 직접 승인", AppSymbol.VEHICLE,
                         onClick = onOpenKeyRegistration)
                 }
@@ -110,11 +110,9 @@ internal fun SettingsScreen(
                     AppSymbol.PERMISSIONS, expanded = expanded == SettingsDetail.PERMISSIONS,
                     onClick = { toggle(SettingsDetail.PERMISSIONS) })
                 if (expanded == SettingsDetail.PERMISSIONS) {
-                    RelayDivider(14)
-                    SettingsDetailContent {
-                        PermissionDetail(state, actions)
-                        AssistantDetail(state.assistant, actions)
-                    }
+                    RelayDivider(start = 14)
+                    PermissionDetail(state, actions)
+                    AssistantDetail(state.assistant, actions)
                 }
                 RelayDivider()
                 AppRow("음성 프렁크",
@@ -123,7 +121,7 @@ internal fun SettingsScreen(
                     AppSymbol.ASSISTANT, expanded = expanded == SettingsDetail.VOICE,
                     onClick = { toggle(SettingsDetail.VOICE) })
                 if (expanded == SettingsDetail.VOICE) {
-                    RelayDivider(14)
+                    RelayDivider(start = 14)
                     SettingsDetailContent { ProductVoiceConsentSection(state, actions.setProductVoiceConsent) }
                 }
             }
@@ -144,7 +142,7 @@ internal fun SettingsScreen(
 
 @Composable
 private fun SettingsDetailContent(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
 }
 
@@ -231,7 +229,9 @@ private fun PermissionDetail(
         symbol = AppSymbol.PERMISSIONS,
         onClick = { actions.openSystemSettings(Settings.ACTION_LOCATION_SOURCE_SETTINGS) },
     )
-    RowNote("정확한 위치 권한은 Bluetooth 차량 감지에 사용합니다. 좌표·거리·방향 안내는 제공하지 않습니다.")
+    SettingsDetailContent {
+        RowNote("정확한 위치 권한은 Bluetooth 차량 감지에 사용합니다. 좌표·거리·방향 안내는 제공하지 않습니다.")
+    }
 }
 
 @Composable
@@ -242,13 +242,15 @@ private fun AssistantDetail(assistant: Boolean, actions: AppActions) {
         symbol = AppSymbol.ASSISTANT,
         onClick = { actions.openSystemSettings(Settings.ACTION_VOICE_INPUT_SETTINGS) },
     )
-    RowNote(
-        if (assistant) {
-            "연결 기반 음성 대기에 사용합니다. 일반 비서 인식은 제공하지 않습니다. 필요하면 시스템 설정에서 이전 비서를 직접 복원하세요."
-        } else {
-            "음성 대기에는 Hey Tesla를 직접 선택해야 하며 기존 비서를 대체합니다. 선택만으로 음성 프렁크에 동의한 것은 아닙니다. 일반 비서 인식은 제공하지 않습니다."
-        },
-    )
+    SettingsDetailContent {
+        RowNote(
+            if (assistant) {
+                "연결 기반 음성 대기에 사용합니다. 일반 비서 인식은 제공하지 않습니다. 필요하면 시스템 설정에서 이전 비서를 직접 복원하세요."
+            } else {
+                "음성 대기에는 Hey Tesla를 직접 선택해야 하며 기존 비서를 대체합니다. 선택만으로 음성 프렁크에 동의한 것은 아닙니다. 일반 비서 인식은 제공하지 않습니다."
+            },
+        )
+    }
 }
 
 @Composable

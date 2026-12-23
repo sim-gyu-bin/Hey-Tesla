@@ -171,16 +171,19 @@ class VehicleServiceUiDeviceTest {
             assertFalse(awaitServiceSwitch().isChecked)
             awaitNode { it.text?.toString() == "최근 음성 결과" }
             awaitNode { it.text?.toString() == "인식 전 발화 잘림 · 원문 없음" }
-            assertNull(findNode { it.text?.toString() == mismatch })
-            assertNull(findNode { it.text?.toString() == "사유: PRODUCT_VOICE_UTTERANCE_TRUNCATED" })
-            clickText("최근 결과 더 보기")
-            awaitNode { it.text?.toString() == "사유: PRODUCT_VOICE_UTTERANCE_TRUNCATED" }
-            awaitNode { it.text?.toString() == "음성 처리 실패 · 명령 실행 허가 아님" }
-            awaitNode { it.text?.toString() == "인식 원문: (빈 결과)" }
-            awaitNode { it.text?.toString() == "빈 인식 결과 · 명령 불일치" }
+            awaitNode { it.text?.toString() == "(빈 인식 결과)" }
             awaitNode { it.text?.toString() == mismatch }
-            awaitNode { it.text?.toString() == "명령 불일치" }
-            awaitNode { it.text?.toString()?.startsWith("시각: ") == true }
+            assertNull(findNode { it.text?.toString()?.startsWith("전체 ") == true })
+            clickText("인식 전 발화 잘림 · 원문 없음")
+            awaitNode { it.text?.toString() == "음성 결과 상세" }
+            awaitNode { it.text?.toString() == "PRODUCT_VOICE_UTTERANCE_TRUNCATED" }
+            awaitNode { it.text?.toString() == "음성 처리 실패 · 명령 실행 허가 아님" }
+            clickText("닫기")
+            clickText("(빈 인식 결과)")
+            awaitNode { it.text?.toString() == "빈 인식 결과 · 명령 불일치" }
+            showResults(host, listOf(voiceResult(1, mismatch, "GRAMMAR_NO_MATCH", "GRAMMAR_NO_MATCH")))
+            awaitNode { it.text?.toString() == mismatch }
+            assertNull(findNode { it.text?.toString() == "음성 결과 상세" })
             instrumentation.runOnMainSync {
                 assertFalse(host.runtime.state.value.productVoiceConsent)
                 assertNoRadioOrAudioWork(host.runtime)
@@ -198,7 +201,10 @@ class VehicleServiceUiDeviceTest {
             val longText = "합성 긴 문장 시작\n" + "주변 대화도 명령으로 실행하지 않고 결과만 확인합니다. ".repeat(18) +
                 "\n합성 긴 문장 끝"
             showResults(host, listOf(voiceResult(1, longText, "GRAMMAR_NO_MATCH", "GRAMMAR_NO_MATCH")))
+            clickText(longText)
+            awaitNode { it.text?.toString() == "인식 원문" }
             awaitNode { it.text?.toString() == longText }
+            clickText("닫기")
             // 긴 문장이 헤더 설정 진입과 홈 복귀를 막지 않아야 한다.
             clickText("설정")
             clickText("음성 프렁크")
@@ -259,8 +265,11 @@ class VehicleServiceUiDeviceTest {
             showResults(host, records)
             awaitServiceSwitch()
             awaitNode { it.text?.toString() == "합성 최근 결과 6" }
-            assertNull(findNode { it.text?.toString() == "합성 최근 결과 5" })
-            clickText("최근 결과 더 보기")
+            awaitNode { it.text?.toString() == "합성 최근 결과 5" }
+            awaitNode { it.text?.toString() == "합성 최근 결과 4" }
+            awaitNode { it.text?.toString() == "전체 5건 보기" }
+            assertNull(findNode { it.text?.toString() == "합성 최근 결과 3" })
+            clickText("전체 5건 보기")
             awaitServiceSwitch()
             val observed = linkedSetOf<String>()
             repeat(30) {
@@ -279,6 +288,9 @@ class VehicleServiceUiDeviceTest {
                 dragHomeBySmallStep()
             }
             assertEquals((6 downTo 2).map { "합성 최근 결과 $it" }, observed.toList())
+            clickText("3건만 보기")
+            assertNull(findNode { it.text?.toString() == "합성 최근 결과 2" })
+            awaitNode { it.text?.toString() == "전체 5건 보기" }
             instrumentation.runOnMainSync { assertNoRadioOrAudioWork(host.runtime) }
             assertEquals(0, host.startCount)
         } finally { host.close() }
@@ -335,7 +347,10 @@ class VehicleServiceUiDeviceTest {
             notificationEntry.send()
             awaitNode { it.text?.toString() == "최근 음성 결과" }
             awaitNode { it.text?.toString() == recognized }
+            awaitNode { it.text?.toString() == "문장 인정 · 실행 별개" }
+            clickText(recognized)
             awaitNode { it.text?.toString() == "명령 문장 인정 · 차량 실행 결과 아님" }
+            clickText("닫기")
             assertEquals(exitsBeforeNotification + 1, host.diagnosticsExitCount)
             // 같은 알림의 재진입도 새 실행이 아니라 표시 이동이어야 한다.
             clickText("설정")
@@ -356,6 +371,8 @@ class VehicleServiceUiDeviceTest {
         val host = VehicleVinUiTestHost(isolatedVinStore = true, fontScale = 1.6f)
         host.launch()
         try {
+            val diagnostics = awaitNode { it.isClickable && it.contentDescription?.toString() == "개발자 진단" }
+            assertTrue(diagnostics.isEnabled)
             awaitNode { it.contentDescription?.toString() == "프렁크, 비활성" }
             val parked = TeslaConnectionState(TeslaConnectionStage.MONITORING, TeslaGear.P, parkFresh = true)
             instrumentation.runOnMainSync {
