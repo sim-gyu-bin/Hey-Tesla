@@ -5,6 +5,7 @@ import com.heytesla.app.speech.KoreanSpeechCleanup
 import com.heytesla.app.speech.KoreanSpeechFailure
 import com.heytesla.app.speech.KoreanSpeechPreparation
 import com.heytesla.app.speech.KoreanSpeechRecognizer
+import com.heytesla.app.speech.SpeechCommandPhraseSet
 import com.heytesla.app.speech.KoreanSpeechStreamResult
 import com.heytesla.app.speech.PreparedKoreanSpeechRecognizer
 import com.k2fsa.sherpa.onnx.SileroVadModelConfig
@@ -56,6 +57,7 @@ internal class ProductVoiceModels private constructor(
         override fun release() = vad.release()
     }
 
+    val phrases get() = recognizer.phrases
     private var closed: KoreanSpeechCleanup? = null
 
     @Synchronized override fun reset() {
@@ -96,7 +98,8 @@ internal class ProductVoiceModels private constructor(
     companion object {
         private const val MODEL = "silero-vad/silero_vad.int8.onnx"
 
-        fun prepare(assets: AssetManager, now: () -> Long, canceled: () -> Boolean): Preparation {
+        fun prepare(assets: AssetManager, now: () -> Long, phrases: SpeechCommandPhraseSet,
+            canceled: () -> Boolean): Preparation {
             // 누락된 asset을 native 로더에 넘기면 JVM 예외 대신 프로세스가 종료될 수 있다.
             if (canceled()) return Preparation(null, KoreanSpeechFailure.CANCELED, null, true)
             val available = try {
@@ -105,7 +108,7 @@ internal class ProductVoiceModels private constructor(
                 false
             }
             if (!available) return Preparation(null, KoreanSpeechFailure.MODEL_MISSING, null, true)
-            return prepare(KoreanSpeechRecognizer.prepare(assets, canceled),
+            return prepare(KoreanSpeechRecognizer.prepare(assets, phrases, canceled),
                 Backend { config -> NativeDetector(Vad(assets, config)) }, now, canceled)
         }
 

@@ -55,14 +55,15 @@ class ProductMicrophoneService : Service() {
         leaseId = id
         assistantOwner = ticket.assistant
         try {
-            val admitted = runtime.productVoiceServiceStarted(id, this)
-            val blocked = if (!admitted) "PRODUCT_VOICE_SERVICE_REJECTED" else allowedReason()
+            val phrases = runtime.productVoiceServiceStarted(id, this)
+            val blocked = if (phrases == null) "PRODUCT_VOICE_SERVICE_REJECTED" else allowedReason()
             if (blocked != null) {
                 finish(ProductVoiceCompletion(null, true, true, blocked))
                 return START_NOT_STICKY
             }
             promote()
             val voice = ProductVoiceController(this, runtime::now, ::allowedReason,
+                phrases = requireNotNull(phrases),
                 haptics = runtime.productHaptics, takeModels = { runtime.takeProductModels(id, this) },
                 onState = ::changed, onDiagnostic = ::diagnosed, onFinished = ::finish)
             controller = voice

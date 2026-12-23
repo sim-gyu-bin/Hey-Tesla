@@ -36,6 +36,22 @@ class KoreanSpeechRecognizerTest {
         assertEquals("헤이 테슬라 프렁크 열어줘", SpeechCommandPhrases.displaySentence)
     }
 
+    @Test fun preparedStreamsKeepTheSameCustomBoostAcrossRetries() {
+        val phrases = SpeechCommandPhrases.copy(displayWakeWord = "안녕 자동차")
+        val backend = NativeBoundary(phrases.displaySentence, expectedHotwords = "안녕 자동차/프렁크 열어줘")
+        val owner = requireNotNull(KoreanSpeechRecognizer.prepare(backend, { 0L }, phrases).owner)
+        try {
+            repeat(2) {
+                val result = owner.decode(pcm, pcm.size)
+                assertTrue(result.decodeCompleted && result.streamCleanupConfirmed)
+                assertEquals(phrases.displaySentence, result.text)
+            }
+            assertEquals(2, backend.events.count { it == "stream" })
+        } finally {
+            assertTrue(owner.close().recognizerCleanupConfirmed)
+        }
+    }
+
     private val exact = "헤이 테슬라 프렁크 열어줘"
     private val pcm = byteArrayOf(0, 0, 0, -128, -1, 127, -1, -1)
 
@@ -480,7 +496,7 @@ class KoreanSpeechRecognizerTest {
     @Test fun onlyTheFirstFreshOwnerCanTakeTheInFlightPreparationAndStartAudio() = runBlocking {
         val asr = NativeBoundary(exact)
         val vad = VadBoundary()
-        val preload = ProductVoicePreload()
+        val preload = ProductVoicePreload(SpeechCommandPhrases)
         val started = CountDownLatch(1)
         val resume = CountDownLatch(1)
         val session = ProductVoiceSession()
@@ -522,7 +538,7 @@ class KoreanSpeechRecognizerTest {
                 val vad = VadBoundary(failRelease = failedRelease)
                 val ready = CountDownLatch(1)
                 val resume = CountDownLatch(1)
-                val preload = ProductVoicePreload()
+                val preload = ProductVoicePreload(SpeechCommandPhrases)
                 preload.start(this) { sealed ->
                     val loaded = models(asr, vad)
                     ready.countDown()
@@ -554,7 +570,7 @@ class KoreanSpeechRecognizerTest {
     }
 
     @Test fun missingAndUncertainPreparesNeverRetryOrReportUnconfirmedCleanupAsSuccess() = runBlocking {
-        val missing = ProductVoicePreload()
+        val missing = ProductVoicePreload(SpeechCommandPhrases)
         val backend = NativeBoundary(exact).apply { available = false }
         missing.start(this) { models(backend, VadBoundary()) }
         val result = requireNotNull(missing.take(true))
@@ -562,11 +578,11 @@ class KoreanSpeechRecognizerTest {
         assertEquals(KoreanSpeechFailure.MODEL_MISSING, result.failure)
         assertTrue(result.recognizerCleanupConfirmed)
         assertNull(missing.take(true))
-        val failed = ProductVoicePreload()
+        val failed = ProductVoicePreload(SpeechCommandPhrases)
         failed.start(this) { models(NativeBoundary(exact), VadBoundary(failLoad = 2)) }
         assertFalse(failed.closeUnclaimed())
         assertNull(failed.take(true))
-        val unexpected = ProductVoicePreload()
+        val unexpected = ProductVoicePreload(SpeechCommandPhrases)
         unexpected.start(this) { throw UnsatisfiedLinkError() }
         assertFalse(unexpected.closeUnclaimed())
         assertFalse(unexpected.closeUnclaimed())
@@ -588,7 +604,7 @@ class KoreanSpeechRecognizerTest {
     }
 
     private fun standalone(backend: NativeBoundary, canceled: () -> Boolean = { false }) =
-        KoreanSpeechRecognizer.decode(pcm, pcm.size, backend, { 1_000L }, canceled)
+        KoreanSpeechRecognizer.decode(pcm, pcm.size, backend, { 1_000L }, canceled = canceled)
 
     private fun assertWiped(backend: NativeBoundary) {
         assertTrue("변환 PCM은 실제 native 반환·stream 해제 후 지워져야 한다",
@@ -599,6 +615,7 @@ class KoreanSpeechRecognizerTest {
         var finalText: String,
         private val failures: Set<String> = emptySet(),
         private val linkage: Boolean = false,
+        private val expectedHotwords: String = SpeechCommandPhrases.sherpaHotwords,
     ) : KoreanSpeechRecognizer.Backend {
         val events = mutableListOf<String>()
         var available = true
@@ -623,7 +640,7 @@ class KoreanSpeechRecognizerTest {
             onLoad()
             return object : KoreanSpeechRecognizer.Recognizer {
                 override fun createStream(hotwords: String): KoreanSpeechRecognizer.Stream {
-                    assertEquals(SpeechCommandPhrases.sherpaHotwords, hotwords)
+                    assertEquals(expectedHotwords, hotwords)
                     enter("stream")
                     return object : KoreanSpeechRecognizer.Stream {
                         override fun accept(samples: FloatArray, sampleRate: Int) {

@@ -115,6 +115,9 @@ internal class VehicleVinUiTestHost(
             },
             vehicleServiceBlockedReason = { foreignBlocked ?: runtime.vehicleServiceBlockedReason() },
             setProductHaptics = runtime::setProductHaptics,
+            canEditWakeWord = runtime::canEditWakeWord,
+            wakeWordError = runtime::wakeWordError,
+            saveWakeWord = runtime::saveWakeWord,
             setProductVoiceConsent = { consent ->
                 consentChangeCount++
                 runtime.setProductVoiceConsent(consent)

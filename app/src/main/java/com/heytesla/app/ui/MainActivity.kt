@@ -130,6 +130,9 @@ class MainActivity : ComponentActivity() {
             vehicleServiceBlockedReason = ::vehicleServiceBlockedReason,
             setProductVoiceConsent = runtime::setProductVoiceConsent,
             setProductHaptics = runtime::setProductHaptics,
+            canEditWakeWord = runtime::canEditWakeWord,
+            wakeWordError = runtime::wakeWordError,
+            saveWakeWord = runtime::saveWakeWord,
             refresh = runtime::refresh,
             startMicrophone = { if (cancelSupportForStart()) runtime.manualStart(this) },
             stopSession = {
@@ -156,12 +159,12 @@ class MainActivity : ComponentActivity() {
             teslaKeyBlockedReason = runtime::teslaKeyBlockedReason,
             leaveDiagnostics = ::leaveDiagnostics,
             frunkVoice = com.heytesla.app.ui.FrunkVoiceActions(
-                start = { consent ->
+                start = { confirmed ->
                     // 실차 시험은 다른 진단을 자동 중지하지 않는다. 명시적으로 정리한 뒤에만 입장한다.
                     val support = speechSupportState.value
-                    if (support.status != SpeechProbeStatus.RUNNING &&
-                        support.reason != "DESTROY_FAILED"
-                    ) frunkVoiceProbe.start(consent,
+                    if (runtime.state.value.wakeWord.phrases === confirmed &&
+                        support.status != SpeechProbeStatus.RUNNING && support.reason != "DESTROY_FAILED"
+                    ) frunkVoiceProbe.start(true,
                         support.status == SpeechProbeStatus.COMPLETE && support.metadata?.koKrInstalled == true)
                 },
                 cancel = { frunkVoiceProbe.cancel() },

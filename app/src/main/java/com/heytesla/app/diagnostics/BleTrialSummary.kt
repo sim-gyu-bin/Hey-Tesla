@@ -83,6 +83,7 @@ internal object BleTrialSummaryJson {
         "GATT_WRITE_EXCEPTION",
         "GATT_SERVICES_INVALIDATED",
         "BLE_FIELD_WAKE_LOCK_UNAVAILABLE",
+        "PRODUCT_WAKE_WORD_UNAVAILABLE",
     )
 
     fun isAllowedReason(reason: String): Boolean = reason in reasons

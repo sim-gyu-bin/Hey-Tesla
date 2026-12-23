@@ -2,13 +2,18 @@ package com.heytesla.app.vehicle.frunk
 
 import com.heytesla.app.speech.SpeechCommandParser
 import com.heytesla.app.speech.SpeechCommandPhrases
+import com.heytesla.app.speech.SpeechCommandPhraseSet
 import com.heytesla.app.speech.SpeechTrialMode
 import com.heytesla.app.speech.SttTranscript
 import com.heytesla.app.vehicle.key.TeslaKeyOutcome
 import com.heytesla.app.vehicle.key.TeslaKeyStage
 
 /** 실차 시험의 보수적 로컬 정책. 엔진·화자 인증 정확도를 검증한 임계값이 아니다. */
-internal class FrunkVoicePolicy(private val deadline: Long, private val startedAtElapsedMs: Long) {
+internal class FrunkVoicePolicy(
+    private val deadline: Long,
+    private val startedAtElapsedMs: Long,
+    private val phrases: SpeechCommandPhraseSet = SpeechCommandPhrases,
+) {
     enum class Phase { COMMAND, ACCEPTED, DISPATCHED, STOPPED }
     var phase = Phase.COMMAND
         private set
@@ -36,7 +41,7 @@ internal class FrunkVoicePolicy(private val deadline: Long, private val startedA
         if (normalized.any { text -> CANCEL_WORDS.any(text::contains) }) return reject("FRUNK_VOICE_CANCELED")
         val index = candidates.indices.firstOrNull {
             candidates[it].length <= SpeechCommandParser.MAX_NORMALIZED_LENGTH &&
-                normalized[it] == SpeechCommandPhrases.normalizedSentence
+                normalized[it] == phrases.normalizedSentence
         } ?: return reject("FRUNK_VOICE_GRAMMAR_BLOCKED")
         val score = if (confidence != null && scoresAvailable(confidence)) {
             if (confidence.size != candidates.size) return reject("FRUNK_VOICE_CONFIDENCE_BLOCKED")
@@ -151,6 +156,7 @@ data class FrunkVoiceState(
     /** transcript 판정 시점의 정책 결과. 인정도 차량 실행 허가가 아니며, 차단이면 사유를 함께 둔다. */
     val transcriptAccepted: Boolean = false,
     val transcriptReason: String? = null,
+    val wakeWord: com.heytesla.app.speech.product.WakeWordState? = null,
 )
 
 /** 종료 뒤에도 마지막 실제 단계와 사유를 남긴다. 성공 표시는 관측된 단계에서만 나온다. */

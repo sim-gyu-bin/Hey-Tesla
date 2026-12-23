@@ -52,7 +52,6 @@ import com.heytesla.app.vehicle.frunk.FrunkVoicePolicy
 import com.heytesla.app.vehicle.frunk.frunkVoiceReasonLabel
 import com.heytesla.app.vehicle.frunk.progressStep
 import com.heytesla.app.speech.SpeechCommandDecision
-import com.heytesla.app.speech.SpeechCommandPhrases
 import com.heytesla.app.speech.SpeechProbeState
 import com.heytesla.app.speech.SpeechProbeStatus
 import com.heytesla.app.speech.SpeechResponseStatus
@@ -726,6 +725,7 @@ private fun SpeechDiagnostics(
     var supportDetailsExpanded by remember { mutableStateOf(false) }
     var conditionsExpanded by remember { mutableStateOf(false) }
     val cleanupUncertain = speechCleanupUncertain(trial)
+    val expected = selectedMode.phrasesFor(state.wakeWord.phrases)
     val canStartTrial = koreanModelReady(support) &&
         state.microphonePermission &&
         !trial.active &&
@@ -753,6 +753,7 @@ private fun SpeechDiagnostics(
     }
 
     if (trial.active) {
+        trial.phrases?.let { Text("이번 시험 문장: ${it.displaySentence}") }
         SpeechStopActions(trial, actions)
     } else {
         SpeechSupportAction(support, supportBlocked, actions)
@@ -778,7 +779,11 @@ private fun SpeechDiagnostics(
                     )
                 }
             }
-            Text("시험 문장: ${SpeechCommandPhrases.displaySentence}")
+            if (selectedMode == SpeechTrialMode.TTS_PCM) {
+                Text("합성 파일은 기본 문장 대조용입니다. 설정한 호출어는 마이크로 시험하세요.")
+            }
+            if (expected != null) Text("시험 문장: ${expected.displaySentence}")
+            else Text("설정에서 호출어를 확인해 주세요.", color = MaterialTheme.colorScheme.error)
             Text(
                 if (selectedMode == SpeechTrialMode.DIRECT_MIC || selectedMode == SpeechTrialMode.BUFFERED_PCM) {
                     "시험 녹음·인식 원문은 기본 저장합니다. 앱 내부 백업 제외 영역에 보관하며 ADB로만 회수합니다."
@@ -790,7 +795,7 @@ private fun SpeechDiagnostics(
             Text("실제 차량 명령은 전송하지 않습니다.")
             Button(
                 onClick = { actions.startTrial(selectedMode) },
-                enabled = canStartTrial && !cleanupUncertain,
+                enabled = canStartTrial && !cleanupUncertain && expected != null,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             ) { Text("선택한 입력으로 진단 시작") }
             if (!canStartTrial && !cleanupUncertain) {
@@ -857,7 +862,10 @@ internal fun FrunkVoiceDiagnostics(
     supportAction: (@Composable () -> Unit)? = null,
 ) {
     val voice = state.frunkVoice
-    var consent by remember(state.vehicleVin, state.associationCount) { mutableStateOf(false) }
+    val phrases = state.wakeWord.phrases
+    val consentState = remember(state.vehicleVin, state.associationCount, phrases) { mutableStateOf(false) }
+    var consent by consentState
+    val latestConsent by rememberUpdatedState(consentState)
     var detailsExpanded by remember { mutableStateOf(false) }
     val owner = LocalLifecycleOwner.current
     DisposableEffect(owner) {
@@ -865,7 +873,7 @@ internal fun FrunkVoiceDiagnostics(
             when (event) {
                 Lifecycle.Event.ON_RESUME -> actions.visible(true)
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_DESTROY -> {
-                    consent = false
+                    latestConsent.value = false
                     actions.visible(false)
                 }
                 else -> Unit
@@ -874,7 +882,7 @@ internal fun FrunkVoiceDiagnostics(
         owner.lifecycle.addObserver(observer)
         actions.visible(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
         onDispose {
-            consent = false
+            latestConsent.value = false
             actions.visible(false)
             owner.lifecycle.removeObserver(observer)
         }
@@ -882,7 +890,7 @@ internal fun FrunkVoiceDiagnostics(
     val blocked = actions.blockedReason()
     val modelReady = koreanModelReady(support)
     val idle = !voice.active && !state.speechDiagnosticActive && !state.teslaKeyDiagnosticActive
-    val canStart = idle && blocked == null && modelReady && state.frunkVoiceVisible
+    val canStart = idle && blocked == null && modelReady && state.frunkVoiceVisible && phrases != null
 
     val step = voice.progressStep()
     AppSection("현재 상태") {
@@ -911,13 +919,16 @@ internal fun FrunkVoiceDiagnostics(
         }
     }
     if (voice.active) {
+        voice.wakeWord?.phrases?.let { Text("이번 시험 문장: ${it.displaySentence}") }
         FrunkCancelButton(voice.frunkCommandSent, actions.cancel)
     } else {
         if (!modelReady) supportAction?.invoke()
         AppSection("실차 시험 시작") {
             Text("화면을 켜고 잠금을 해제한 실차 시험입니다. 주변 사람·재생 음성도 인식될 수 있으므로 차량 앞 안전을 직접 확인하세요.",
                 color = AppWarningColor)
-            Text("“${SpeechCommandPhrases.displaySentence}”가 인식되면 추가 확인 없이 안전 조건을 검사해 개방을 요청합니다.")
+            if (phrases != null) {
+                Text("“${phrases.displaySentence}”가 인식되면 추가 확인 없이 안전 조건을 검사해 개방을 요청합니다.")
+            }
             Text("인식기가 점수를 제공하지 않으면(0.0 등) 문장 일치만으로 진행합니다.", color = AppWarningColor)
             Text("시험 녹음·인식 원문은 기본 저장합니다. 앱 내부 백업 제외 영역에 보관하며 ADB로만 회수합니다.",
                 style = MaterialTheme.typography.bodySmall)
@@ -931,7 +942,7 @@ internal fun FrunkVoiceDiagnostics(
                 onClick = {
                     if (canStart && consent) {
                         consent = false
-                        actions.start(true)
+                        actions.start(phrases)
                     }
                 },
                 enabled = canStart && consent,
@@ -940,6 +951,7 @@ internal fun FrunkVoiceDiagnostics(
             if (!canStart && blocked != "LOCAL_CLEANUP_FAILED_RESTART_REQUIRED") {
                 Text(when {
                     !idle -> "기존 진단·정리가 끝난 뒤 시작하세요."
+                    phrases == null -> "설정에서 호출어를 확인해 주세요."
                     blocked == "SPEECH_SUPPORT_RUNNING" -> "지원 조회가 끝난 뒤 시작하세요."
                     blocked == "DETECTION_MUST_STOP" -> "감지는 제품 음성과 미통합입니다. 기존 중지 버튼으로 감지를 정상 중지한 뒤 시작하세요."
                     blocked != null -> teslaKeyBlockedLabel(blocked)

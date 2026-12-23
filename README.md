@@ -6,7 +6,7 @@
 >
 > 제품 자동 음성은 기존 튜닝 sherpa-onnx 한국어 zipformer를 사용한다. Android 온디바이스 `SpeechRecognizer`는 수동 진단·별도 수동 프렁크에 유지하며 제품 fallback이 아니다. 비교진단의 인식 결과로 차량을 제어하지 않는다.
 >
-> 호출어·명령 문구의 단일 원본은 `SpeechCommandPhrases`다. 표시용 기본값 두 개에서 정규화 문장·sherpa 보정 문구·로그 마스킹의 기본 허용 어휘·진단 안내를 파생한다. 기존 정확 일치·취소·점수·차량 안전 조건은 유지하며, 호출어 설정 UI와 사용자 호출어의 저장·변경 기능은 아직 없다.
+> **설정 → 음성 프렁크 → 호출어**에서 공백 제외 한글 4~12음절로 변경할 수 있다. 기본 문장은 “헤이 테슬라 프렁크 열어줘”이며 “프렁크 열어줘”는 고정이다. 서비스 ON 중 저장해도 진행 중인 연결·음성·진단은 기존 문장을 사용한다. 새 연결 또는 마이크 시험부터 새 문장만 정확 일치로 인정한다. 호출어 설정을 읽거나 검증하지 못했다면 다시 저장하기 전에는 제품 음성이 시작되지 않는다.
 >
 > 아래는 v0.50 전환 기록이며 그 Android 음성 경로는 현재 수동 진단·별도 수동 프렁크에 유지된다. 제품 자동 음성은 위 현재 계약을 따른다.
 >
@@ -111,7 +111,7 @@ Android16/API36 이상, JDK21 기반 빌드다. 빌드·설치·합성 결과는
 ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug --no-daemon
 ```
 
-**모델 준비 대상은 호스트의 `0.93.0`(`versionCode=93`) 빌드다.** 폰 설치본은 `0.91.0`(`versionCode=91`)으로, 이번 작업에서 업데이트하지 않았다. 호스트에서 모델을 준비해도 폰 설치본은 바뀌지 않는다.
+**`0.94.0`(`versionCode=94`)은 호스트 검증·APK 빌드까지 완료했다.** S23 설치본은 `0.91.0`(`versionCode=91`)이다. 새 호출어의 실기기 인식률·실차 동작은 아직 확인하지 않았다.
 
 기존 sherpa-onnx 1.13.8 AAR(`.local-models/sherpa-onnx-1.13.8.aar`)과 한국어 Zipformer asset(`.local-models/sherpa-assets/zipformer-ko/`)은 그대로 두고 Silero VAD asset(`.local-models/sherpa-assets/silero-vad/silero_vad.int8.onnx`)을 추가한다. `.local-models/`는 Git에서 제외된다.
 

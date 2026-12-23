@@ -473,7 +473,8 @@ class ProductVoiceRuntimeDeviceTest {
         val now = runtime.now()
         val request = TeslaServiceConnectionRequest(ObservationService(), "product-voice-test-$namespace",
             candidate = 1, attempt = 1, associationId = 1, device = inertDevice(),
-            sourceTimestampNanos = now * 1_000_000, deadline = now + 40_000)
+            sourceTimestampNanos = now * 1_000_000, deadline = now + 40_000,
+            phrases = com.heytesla.app.speech.SpeechCommandPhrases)
         val service = ProductMicrophoneService() // attach/onCreate/onStartCommand을 호출하지 않는다.
         val leaseField = runtimeField("productVoiceLease")
         val constructor = leaseField.type.getDeclaredConstructor(java.lang.Long.TYPE,

@@ -23,13 +23,13 @@ internal data class ShadowTranscript(
     val decision: SpeechCommandDecision? = null,
 ) {
     /** 원문을 Android 결과와 같은 정규화·문법 판정에 넣은 비교값. 비었거나 너무 긴 원문은 판정하지 않는다. */
-    fun judged(expected: String): ShadowTranscript {
+    fun judged(phrases: SpeechCommandPhraseSet): ShadowTranscript {
         val normalized = text?.let(SpeechCommandParser::normalize).orEmpty()
         if (normalized.isEmpty()) return this
         return copy(
-            matched = normalized == expected,
+            matched = normalized == phrases.normalizedSentence,
             decision = normalized.takeIf { it.length <= SpeechCommandParser.MAX_NORMALIZED_LENGTH }
-                ?.let(SpeechCommandParser::decideNormalized),
+                ?.let { SpeechCommandParser.decideNormalized(it, phrases) },
         )
     }
 }
@@ -90,20 +90,22 @@ internal object KoreanSpeechRecognizer {
         assets: AssetManager,
         pcm: ByteArray,
         size: Int,
+        phrases: SpeechCommandPhraseSet,
         canceled: () -> Boolean = { false },
-    ): KoreanSpeechResult = decode(pcm, size, AssetBackend(assets), SystemClock::elapsedRealtime, canceled)
+    ): KoreanSpeechResult = decode(pcm, size, AssetBackend(assets), SystemClock::elapsedRealtime, phrases, canceled)
 
     fun decode(
         pcm: ByteArray,
         size: Int,
         backend: Backend,
         now: () -> Long,
+        phrases: SpeechCommandPhraseSet = SpeechCommandPhrases,
         canceled: () -> Boolean = { false },
     ): KoreanSpeechResult {
         if (size <= 0 || size > pcm.size || size % 2 != 0) {
             return KoreanSpeechResult(null, KoreanSpeechFailure.INVALID_PCM, null, null, 0, false, true)
         }
-        val preparation = prepare(backend, now, canceled)
+        val preparation = prepare(backend, now, phrases, canceled)
         val owner = preparation.owner ?: return KoreanSpeechResult(
             null, preparation.failure, preparation.loadMs, null, 0, false,
             preparation.recognizerCleanupConfirmed,
@@ -135,12 +137,14 @@ internal object KoreanSpeechRecognizer {
     /** Main 밖에서 준비한다. 생성 중 취소도 실제 JNI 반환·해제까지 기다린다. */
     fun prepare(
         assets: AssetManager,
+        phrases: SpeechCommandPhraseSet,
         canceled: () -> Boolean = { false },
-    ): KoreanSpeechPreparation = prepare(AssetBackend(assets), SystemClock::elapsedRealtime, canceled)
+    ): KoreanSpeechPreparation = prepare(AssetBackend(assets), SystemClock::elapsedRealtime, phrases, canceled)
 
     fun prepare(
         backend: Backend,
         now: () -> Long,
+        phrases: SpeechCommandPhraseSet = SpeechCommandPhrases,
         canceled: () -> Boolean = { false },
     ): KoreanSpeechPreparation {
         if (canceled()) return KoreanSpeechPreparation(null, KoreanSpeechFailure.CANCELED, null, true)
@@ -162,7 +166,7 @@ internal object KoreanSpeechRecognizer {
             return KoreanSpeechPreparation(null, KoreanSpeechFailure.LOAD_FAILED, now() - started, false)
         }
         val loadMs = now() - started
-        val owner = PreparedKoreanSpeechRecognizer(recognizer, now)
+        val owner = PreparedKoreanSpeechRecognizer(recognizer, now, phrases)
         if (canceled()) {
             val cleanup = owner.close()
             return KoreanSpeechPreparation(null, KoreanSpeechFailure.CANCELED, loadMs,

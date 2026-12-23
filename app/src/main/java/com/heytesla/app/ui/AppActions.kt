@@ -1,6 +1,7 @@
 package com.heytesla.app.ui
 
 import com.heytesla.app.speech.SpeechTrialMode
+import com.heytesla.app.speech.SpeechCommandPhraseSet
 import com.heytesla.app.DiagnosticState
 import com.heytesla.app.vehicle.protocol.TeslaBleQuery
 
@@ -15,6 +16,9 @@ internal class AppActions(
     val vehicleServiceBlockedReason: () -> String?,
     val setProductVoiceConsent: (Boolean) -> Unit,
     val setProductHaptics: (Boolean) -> Unit,
+    val canEditWakeWord: () -> Boolean,
+    val wakeWordError: (String) -> String?,
+    val saveWakeWord: (String) -> Boolean,
     val refresh: () -> Unit,
     val startMicrophone: () -> Unit,
     val stopSession: () -> Unit,
@@ -34,7 +38,7 @@ internal class AppActions(
 )
 
 internal class FrunkVoiceActions(
-    val start: (consent: Boolean) -> Unit,
+    val start: (confirmed: SpeechCommandPhraseSet) -> Unit,
     val cancel: () -> Unit,
     val visible: (Boolean) -> Unit,
     val blockedReason: () -> String?,

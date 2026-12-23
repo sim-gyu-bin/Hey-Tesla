@@ -1,11 +1,37 @@
 package com.heytesla.app.vehicle.frunk
 
 import com.heytesla.app.speech.SpeechTrialMode
+import com.heytesla.app.speech.SpeechCommandPhrases
 
 import org.junit.Assert.*
 import org.junit.Test
 
 class FrunkVoiceRecognitionTest {
+    @Test fun customWordRequiresExactFinalAndMasksEvenKnownTokensAndOtherHypotheses() {
+        val custom = SpeechCommandPhrases.copy(displayWakeWord = "안녕 자동차")
+        fun command(vararg alternatives: String): FrunkVoicePolicy {
+            val gate = FrunkVoicePolicy(40_000, 0, custom)
+            gate.command(100, SpeechTrialMode.DIRECT_MIC, true, alternatives.toList(), null)
+            return gate
+        }
+        assertEquals(FrunkVoicePolicy.Phase.ACCEPTED, command("안녕자동차 프렁크 열어 줘!").phase)
+        for (sentence in listOf(SpeechCommandPhrases.displaySentence, "안녕 자동차 트렁크 열어줘",
+            "안녕 자동차 브렁크 열어줘", "안녕 자동차 프랑크 열어줘", "안녕 자동차 프렁크 열어줘요")) {
+            assertEquals("FRUNK_VOICE_GRAMMAR_BLOCKED", command(sentence).reason)
+        }
+        for (cancel in listOf("취소", "열지 마")) {
+            val gate = command(custom.displaySentence, cancel)
+            assertEquals("FRUNK_VOICE_CANCELED", gate.reason)
+            val captured = FrunkVoiceRecognition.capture(listOf(custom.displaySentence, cancel, "헤이 테슬라"),
+                floatArrayOf(.92f, .61f, Float.NaN), false, gate.reason, custom)
+            assertEquals(listOf(.92f, .61f, null), captured.candidates.map { it.confidence })
+            assertTrue(captured.candidates.all { it.masked && it.text == FrunkVoiceRecognition.MASK })
+            val json = FrunkVoiceRecognition.encode(captured)
+            assertTrue(json.contains("FRUNK_VOICE_CANCELED"))
+            for (text in listOf("안녕", "자동차", "헤이", "프렁크", "취소", "열지")) assertFalse(json.contains(text))
+        }
+    }
+
     private fun capture(text: String, score: Float? = 0.9f): FrunkVoiceRecognitionCandidate =
         FrunkVoiceRecognition.capture(listOf(text), score?.let { floatArrayOf(it) },
             accepted = false, reason = "FRUNK_VOICE_GRAMMAR_BLOCKED").candidates.single()

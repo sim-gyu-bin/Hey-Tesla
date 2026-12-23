@@ -4,11 +4,13 @@ import com.heytesla.app.speech.KoreanSpeechCleanup
 import com.heytesla.app.speech.KoreanSpeechFailure
 import com.heytesla.app.speech.KoreanSpeechStreamResult
 import com.heytesla.app.speech.SpeechTrialMode
+import com.heytesla.app.speech.SpeechCommandPhraseSet
+import com.heytesla.app.speech.SpeechCommandPhrases
 import com.heytesla.app.vehicle.frunk.FrunkVoicePolicy
 import java.util.concurrent.atomic.AtomicReference
 
 /** Main 직렬 정책. IO는 stopReason만 봉인하며 실제 준비·stream·owner 해제는 호출자가 보고한다. */
-internal class ProductVoiceSession {
+internal class ProductVoiceSession(private val phrases: SpeechCommandPhraseSet = SpeechCommandPhrases) {
     enum class Decision { WAIT, ACCEPTED, STOP }
     private enum class AudioPhase { IDLE, CAPTURING, CAPTURED, RECOGNIZING, RECOGNIZED, ACCEPTED }
     private var audioPhase = AudioPhase.IDLE
@@ -116,7 +118,7 @@ internal class ProductVoiceSession {
         if (!streamCleanupConfirmed) stop(CLEANUP_FAILED)
         if (failure != null) stop(failure)
         if (stopReason.get() != null) return Decision.STOP
-        val policy = FrunkVoicePolicy(Long.MAX_VALUE, startedAt)
+        val policy = FrunkVoicePolicy(Long.MAX_VALUE, startedAt, phrases)
         gate = policy
         if (policy.command(now, SpeechTrialMode.DIRECT_MIC, true, listOf(requireNotNull(result.text)), null)) {
             audioPhase = AudioPhase.ACCEPTED

@@ -34,6 +34,7 @@ internal data class KoreanSpeechCleanup(
 internal class PreparedKoreanSpeechRecognizer internal constructor(
     private val recognizer: KoreanSpeechRecognizer.Recognizer,
     private val now: () -> Long,
+    val phrases: SpeechCommandPhraseSet,
 ) {
     private var streamClean = true
     private var decoded = false
@@ -68,7 +69,7 @@ internal class PreparedKoreanSpeechRecognizer internal constructor(
                 failure = KoreanSpeechFailure.CANCELED
             } else {
                 creatingStream = true
-                val created = recognizer.createStream(SpeechCommandPhrases.sherpaHotwords)
+                val created = recognizer.createStream(phrases.sherpaHotwords)
                 stream = created
                 creatingStream = false
                 created.accept(samples, 16_000)

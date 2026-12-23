@@ -360,7 +360,8 @@ class ObservationService : Service() {
                         val deadline = policy.attemptDeadline
                         if (device != null && deadline != null && result.timestampNanos > 0) {
                             serviceConnectionRequest = TeslaServiceConnectionRequest(this, token, policy.candidateCount,
-                                decision.startAttempt, id, device, result.timestampNanos, deadline)
+                                decision.startAttempt, id, device, result.timestampNanos, deadline,
+                                runtime.state.value.wakeWord.phrases)
                         }
                     }
                     if (firstMatch || candidatesBefore != policy.candidateCount) {

@@ -3,6 +3,10 @@ package com.heytesla.app.vehicle.connection
 import com.heytesla.app.peer.OfficialTeslaPeer
 import com.heytesla.app.speech.KoreanSpeechCleanup
 import com.heytesla.app.speech.KoreanSpeechStreamResult
+import com.heytesla.app.speech.SpeechCommandPhraseSet
+import com.heytesla.app.speech.SpeechCommandPhrases
+import com.heytesla.app.speech.product.ProductVoicePreload
+import com.heytesla.app.speech.product.WakeWordState
 import com.heytesla.app.speech.product.ProductVoiceCompletion
 import com.heytesla.app.speech.product.ProductVoiceSession
 import com.heytesla.app.vehicle.frunk.FrunkVoicePolicy
@@ -13,6 +17,38 @@ import com.heytesla.app.vehicle.protocol.TeslaGear
 /** Synthetic final text and cleanup reports, not a microphone/STT or Android-service exercise. */
 internal object TeslaProductVoicePeerScenarios {
     val cases: List<Pair<String, () -> Unit>> = buildList {
+        add("service-on-wake-word-change-only-next-connection-can-use-new-command" to {
+            val custom = SpeechCommandPhrases.copy(displayWakeWord = "안녕 자동차")
+            var confirmed = WakeWordState(SpeechCommandPhrases, pending = false)
+            repeat(2) { index ->
+                VehiclePeerHarness().use { h ->
+                    val preload = ProductVoicePreload(confirmed.phrases)
+                    h.startDrive()
+                    if (index == 0) confirmed = WakeWordState(custom, pending = false)
+                    h.replyDrive()
+                    val voice = startVoice(h, checkNotNull(preload.phrases))
+                    val wrong = if (index == 0) custom else SpeechCommandPhrases
+                    val correct = if (index == 0) SpeechCommandPhrases else custom
+                    prepareRecognition(voice)
+                    check(voice.acceptRecognition(KoreanSpeechStreamResult(wrong.displaySentence, null, 1, 1,
+                        32_000, true, true, false), 32_000, h.clock.elapsed, h.clock.elapsed) ==
+                        ProductVoiceSession.Decision.WAIT)
+                    check(h.requests.none { it.kind == OfficialTeslaPeer.RequestKind.FRUNK })
+                    check(voice.beginCapture())
+                    prepareRecognition(voice)
+                    check(command(voice, h, text = correct.displaySentence) == ProductVoiceSession.Decision.ACCEPTED)
+                    val done = checkNotNull(voice.complete(h.clock.elapsed))
+                    check(handoff(done, h) && !handoff(done, h))
+                    h.settle()
+                    check(h.requests.last().kind == OfficialTeslaPeer.RequestKind.DRIVE)
+                    h.replyDrive()
+                    check(h.requests.count { it.kind == OfficialTeslaPeer.RequestKind.FRUNK } == 1)
+                    h.inject(h.peer.encryptedResponse(h.requests.last().id, byteArrayOf())); h.settle()
+                    h.replyBody()
+                    check(h.stopStage == TeslaKeyStage.COMPLETE)
+                }
+            }
+        })
         for (pendingMonitor in listOf(false, true)) {
             add("product-synthetic-final-text-gate-same-gatt-${if (pendingMonitor) "drain" else "idle"}-single-frunk" to {
                 VehiclePeerHarness().use { h ->
@@ -156,9 +192,9 @@ internal object TeslaProductVoicePeerScenarios {
         })
     }
 
-    private fun startVoice(h: VehiclePeerHarness): ProductVoiceSession {
+    private fun startVoice(h: VehiclePeerHarness, phrases: SpeechCommandPhraseSet = SpeechCommandPhrases): ProductVoiceSession {
         check(h.parkStates.last().first?.gear == TeslaGear.P && h.parkStates.last().second == null)
-        return ProductVoiceSession().also { voice ->
+        return ProductVoiceSession(phrases).also { voice ->
             h.stoppingObserver = { reason ->
                 check(h.session.sealed) // Mirrors the parent's immediate stop callback boundary.
                 voice.stop(reason)
@@ -174,10 +210,10 @@ internal object TeslaProductVoicePeerScenarios {
         check(voice.beginRecognition())
     }
 
-    private fun command(voice: ProductVoiceSession, h: VehiclePeerHarness, cleanupConfirmed: Boolean = true):
-        ProductVoiceSession.Decision {
+    private fun command(voice: ProductVoiceSession, h: VehiclePeerHarness, cleanupConfirmed: Boolean = true,
+        text: String = SpeechCommandPhrases.displaySentence): ProductVoiceSession.Decision {
         val decision = voice.acceptRecognition(
-            KoreanSpeechStreamResult("헤이 테슬라 프렁크 열어줘", failure = null, decodeMs = 1, cleanupMs = 1,
+            KoreanSpeechStreamResult(text, failure = null, decodeMs = 1, cleanupMs = 1,
                 consumedBytes = 32_000, decodeCompleted = true, streamCleanupConfirmed = cleanupConfirmed,
                 modelReused = false),
             expectedBytes = 32_000, startedAt = h.clock.elapsed, now = h.clock.elapsed)

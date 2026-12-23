@@ -2,6 +2,7 @@ package com.heytesla.app.vehicle.frunk
 
 import com.heytesla.app.logging.FieldJson
 import com.heytesla.app.speech.SpeechCommandPhrases
+import com.heytesla.app.speech.SpeechCommandPhraseSet
 
 /** 실행 정책과 분리된 실차 시험 로그 전용 값. 저장 직전에도 다시 정제한다. */
 data class FrunkVoiceRecognitionCandidate(
@@ -51,9 +52,14 @@ internal object FrunkVoiceRecognition {
     )
 
     fun capture(candidates: List<String>?, scores: FloatArray?, accepted: Boolean,
-        reason: String?): FrunkVoiceRecognitionResult = FrunkVoiceRecognitionResult(
+        reason: String?, phrases: SpeechCommandPhraseSet = SpeechCommandPhrases): FrunkVoiceRecognitionResult = FrunkVoiceRecognitionResult(
         candidates = List(minOf(candidates?.size ?: 0, MAX_CANDIDATES)) { index ->
-            sanitize(FrunkVoiceRecognitionCandidate(candidates!![index], scores?.getOrNull(index)))
+            val text = candidates!![index]
+            val score = scores?.getOrNull(index)
+            // 사용자 지정 회차는 기본 허용 어휘와 우연히 겹쳐도 전체 후보를 가린다.
+            if (phrases == SpeechCommandPhrases) sanitize(FrunkVoiceRecognitionCandidate(text, score))
+            else FrunkVoiceRecognitionCandidate(MASK, score?.takeIf { it.isFinite() && it in 0f..1f },
+                masked = true, truncated = text.length > MAX_TEXT_LENGTH)
         },
         accepted = accepted,
         reason = reason?.takeIf { it in reasons },

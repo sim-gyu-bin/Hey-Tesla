@@ -1,6 +1,7 @@
 package com.heytesla.app.vehicle.connection
 
 import com.heytesla.app.ObservationService
+import com.heytesla.app.speech.SpeechCommandPhraseSet
 import com.heytesla.app.speech.product.ProductVoicePreload
 import com.heytesla.app.vehicle.detection.BleFieldTrialPolicy
 
@@ -16,8 +17,11 @@ internal class TeslaServiceConnectionRequest(
     device: BluetoothDevice,
     val sourceTimestampNanos: Long,
     val deadline: Long,
+    /** 미복원 상태로 시작한 요청은 이후 저장 성공으로 되살리지 않는다. */
+    phrases: SpeechCommandPhraseSet?,
 ) {
-    val voicePreload = ProductVoicePreload()
+    val voicePreload = ProductVoicePreload(phrases)
+    val phrases get() = voicePreload.phrases
     var device: BluetoothDevice? = device
         private set
     var monitoring = false

@@ -9,6 +9,21 @@ import org.junit.Test
  * 여기서 나온 값은 진단 표시용이며 실제 차량 전송 판단이 아니다. 순수 JVM 코드라 계측 없이 돈다.
  */
 class SpeechCommandDecisionTest {
+    @Test fun customMicrophoneAndShadowAgreeButFixtureKeepsDefaultSentence() {
+        val custom = SpeechCommandPhrases.copy(displayWakeWord = "안녕 자동차")
+        for (mode in listOf(SpeechTrialMode.DIRECT_MIC, SpeechTrialMode.BUFFERED_PCM)) {
+            val phrases = requireNotNull(mode.phrasesFor(custom))
+            assertNull(mode.phrasesFor(null))
+            assertEquals(SpeechCommandDecision.WAKE_MISSING, SpeechCommandParser.decide(SpeechCommandPhrases.displaySentence, phrases))
+            assertEquals(SpeechCommandDecision.COMMAND_CANCELED, SpeechCommandParser.decide("안녕자동차 프렁크 열지 마", phrases))
+            val shadow = ShadowTranscript("안녕자동차, 프렁크 열어 줘!", null, 0L, 1L).judged(phrases)
+            assertEquals(true, shadow.matched)
+            assertEquals(SpeechCommandDecision.FRUNK_OPEN_CANDIDATE, shadow.decision)
+        }
+        assertEquals(SpeechCommandPhrases, SpeechTrialMode.TTS_PCM.phrasesFor(custom))
+        assertNotEquals(custom, SpeechTrialMode.SILENT_PCM.phrasesFor(custom))
+    }
+
     @Test fun punctuationAndWhitespaceDoNotChangeCommandDecision() {
         assertEquals(SpeechCommandDecision.FRUNK_OPEN_CANDIDATE,
             SpeechCommandParser.decide(" 헤이, 테슬라! 프렁크 열어줘. "))

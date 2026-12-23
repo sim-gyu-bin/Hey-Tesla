@@ -6,6 +6,7 @@ import android.os.Looper
 import com.heytesla.app.speech.KoreanSpeechFailure
 import com.heytesla.app.speech.KoreanSpeechStreamResult
 import com.heytesla.app.speech.SpeechCommandParser
+import com.heytesla.app.speech.SpeechCommandPhraseSet
 import com.heytesla.app.vehicle.frunk.FrunkVoicePolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -25,6 +26,7 @@ internal class ProductVoiceController(
     context: Context,
     private val now: () -> Long,
     private val allowed: () -> String?,
+    private val phrases: SpeechCommandPhraseSet,
     private val haptics: ProductVoiceHaptics,
     private val takeModels: suspend () -> ProductVoiceModels.Preparation?,
     private val onState: (ProductVoiceState) -> Unit,
@@ -34,7 +36,7 @@ internal class ProductVoiceController(
     private val app = context.applicationContext
     private val audioManager = app.getSystemService(AudioManager::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val session = ProductVoiceSession()
+    private val session = ProductVoiceSession(phrases)
     private var launched = false
     private var finished = false
     private var state = ProductVoiceState()
@@ -102,6 +104,11 @@ internal class ProductVoiceController(
                 terminalStage = ProductVoiceStage.FAILED
             }
             if (session.stopReason.get() != null || owner == null) return
+            if (owner.phrases !== phrases) {
+                terminalStage = ProductVoiceStage.FAILED
+                session.stop("PRODUCT_VOICE_MODEL_LOAD_FAILED")
+                return
+            }
             diagnostic(ProductVoiceDiagnostic("PREPARED", loadMs = loadMs,
                 microphoneReleased = session.microphoneReleased,
                 streamCleanupConfirmed = session.streamCleanupConfirmed,

@@ -108,6 +108,8 @@ internal fun vehicleServicePresentation(state: DiagnosticState): VehicleServiceP
         }
         if (voiceFailureText != null) return status(VehicleServiceStatus.VOICE_FAILED, voiceFailureText)
     }
+    if (state.wakeWord.wakeWordPreferenceFailed) return status(VehicleServiceStatus.BLOCKED,
+        "호출어 설정 확인 필요 · 설정에서 호출어를 다시 저장해 주세요.")
     if (connection.stage == TeslaConnectionStage.FAILED) return status(
         VehicleServiceStatus.CONNECTION_FAILED, "차량 연결 오류 · 음성 명령 중지",
     )
@@ -118,6 +120,8 @@ internal fun vehicleServicePresentation(state: DiagnosticState): VehicleServiceP
     if (connection.stage == TeslaConnectionStage.BLOCKED || voice.stage == ProductVoiceStage.BLOCKED) {
         val reason = if (connection.stage == TeslaConnectionStage.BLOCKED) connection.reason else voice.reason
         return when (reason) {
+            "PRODUCT_WAKE_WORD_UNAVAILABLE" -> status(VehicleServiceStatus.BLOCKED,
+                "호출어 확인 전 시작된 회차 · 다음 차량 접근부터 다시 시도해 주세요.")
             "PRODUCT_VOICE_CONSENT_REQUIRED" -> status(VehicleServiceStatus.CONSENT_REQUIRED,
                 "음성 프렁크 동의 필요 · 마이크 대기 안 함")
             "DEFAULT_ASSISTANT_REQUIRED" -> status(VehicleServiceStatus.ASSISTANT_REQUIRED,

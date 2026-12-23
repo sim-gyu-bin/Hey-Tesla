@@ -96,6 +96,35 @@ class VehicleServiceUiDeviceTest {
     }
 
     @Test
+    fun editWakeWordWhileOnAndCancelRestoreWithoutStartingAudio() {
+        val host = VehicleVinUiTestHost(initiallyEnabledService = true)
+        host.launch()
+        try {
+            host.await { !host.runtime.state.value.wakeWord.pending }
+            clickText("설정")
+            clickText("음성 프렁크")
+            clickText("호출어")
+            val input = awaitNode { it.isEditable }
+            assertTrue(input.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, android.os.Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "안녕 자동차")
+            }))
+            awaitNode { it.text?.toString() == "안녕 자동차 프렁크 열어줘" }
+            clickText("저장")
+            host.await { host.runtime.state.value.wakeWord.phrases?.displayWakeWord == "안녕 자동차" }
+            clickText("호출어")
+            clickText("기본값 복원")
+            awaitNode { it.text?.toString() == "헤이 테슬라 프렁크 열어줘" }
+            clickText("취소")
+            instrumentation.runOnMainSync {
+                assertTrue(host.runtime.state.value.bleDetectionEnabled)
+                assertEquals("안녕 자동차", host.runtime.state.value.wakeWord.phrases?.displayWakeWord)
+                assertFalse(host.runtime.state.value.productVoiceConsent)
+                assertNoRadioOrAudioWork(host.runtime)
+            }
+        } finally { host.close() }
+    }
+
+    @Test
     fun hapticSwitchDoesNotGrantConsentOrStartWork() {
         val host = VehicleVinUiTestHost()
         host.launch()

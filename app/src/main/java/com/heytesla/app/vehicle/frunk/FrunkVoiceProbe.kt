@@ -32,8 +32,9 @@ internal class FrunkVoiceProbe(context: Context, private val runtime: Diagnostic
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var current: Trial? = null
 
-    private class Trial(val session: SessionPolicy.Session, val startedAtElapsedMs: Long) {
-        val gate = FrunkVoicePolicy(session.deadline, startedAtElapsedMs)
+    private class Trial(val session: SessionPolicy.Session, val startedAtElapsedMs: Long,
+        val phrases: com.heytesla.app.speech.SpeechCommandPhraseSet) {
+        val gate = FrunkVoicePolicy(session.deadline, startedAtElapsedMs, phrases)
         /** 정책 gate와 정확히 같은 COMMAND 기한. 캡처 자동 종료도 이 값을 쓴다. */
         val gateDeadline = minOf(session.deadline, startedAtElapsedMs + FrunkVoicePolicy.COMMAND_MS)
         val canceled = AtomicBoolean(false)
@@ -57,10 +58,12 @@ internal class FrunkVoiceProbe(context: Context, private val runtime: Diagnostic
         if (current != null || runtime.state.value.frunkVoice.active || runtime.teslaKeyReserved()) return
         if (runtime.diagnosticCleanupUncertain) { runtime.event("FRUNK_VOICE_ADMISSION_BLOCKED"); return }
         runtime.refresh()
+        val wakeWord = runtime.state.value.wakeWord
         val blocked = when {
             !consent -> "FRUNK_VOICE_CONSENT_REQUIRED"
             !koKrInstalled -> "FRUNK_VOICE_MODEL_REQUIRED"
             runtime.frunkVoiceBlockedReason() != null -> "FRUNK_VOICE_ADMISSION_BLOCKED"
+            wakeWord.phrases == null -> "FRUNK_VOICE_ADMISSION_BLOCKED"
             !onDeviceAvailable() -> "FRUNK_VOICE_MODEL_REQUIRED"
             else -> null
         }
@@ -71,14 +74,15 @@ internal class FrunkVoiceProbe(context: Context, private val runtime: Diagnostic
         }
         val session = runtime.acquireSpeechDiagnostic(::cancel)
             ?: run { stopped("FRUNK_VOICE_ADMISSION_BLOCKED"); return }
-        val trial = Trial(session, runtime.now())
+        val trial = Trial(session, runtime.now(), checkNotNull(wakeWord.phrases))
         if (!runtime.bindFrunkVoice(session, trial.gate)) {
             runtime.releaseSpeechDiagnostic(session.id)
             stopped("FRUNK_VOICE_ADMISSION_BLOCKED")
             return
         }
         current = trial
-        runtime.update { it.copy(frunkVoice = FrunkVoiceState(stage = FrunkVoiceStage.COMMAND, active = true)) }
+        runtime.update { it.copy(frunkVoice = FrunkVoiceState(stage = FrunkVoiceStage.COMMAND, active = true,
+            wakeWord = wakeWord)) }
         runtime.event("FRUNK_VOICE_STARTED")
         scope.launch { run(trial) }
     }
@@ -251,7 +255,7 @@ internal class FrunkVoiceProbe(context: Context, private val runtime: Diagnostic
             if (!trial.canceled.get()) showTranscript(trial, recognized.candidates, accepted)
             // 정책은 정제 전 n-best·원 점수로만 판정한다. 로그 정제 결과는 실행에 쓰지 않는다.
             runtime.recordFrunkVoiceRecognition(trial.session.id,
-                FrunkVoiceRecognition.capture(candidates, scores, accepted, trial.gate.reason))
+                FrunkVoiceRecognition.capture(candidates, scores, accepted, trial.gate.reason, trial.phrases))
             if (accepted && trial.gate.acceptedConfidence == null) runtime.event("FRUNK_VOICE_CONFIDENCE_UNAVAILABLE")
             if (accepted) runtime.event("FRUNK_VOICE_COMMAND_ACCEPTED")
             return accepted

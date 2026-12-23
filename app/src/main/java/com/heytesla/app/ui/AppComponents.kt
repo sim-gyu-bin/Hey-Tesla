@@ -147,6 +147,7 @@ internal fun AppRow(
     symbol: AppSymbol = AppSymbol.INFO,
     enabled: Boolean = true,
     expanded: Boolean? = null,
+    subtitleColor: Color = SecondaryText,
     onClick: () -> Unit,
 ) {
     val accordion = expanded != null
@@ -180,7 +181,7 @@ internal fun AppRow(
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = SecondaryText,
+                color = subtitleColor,
             )
         }
         Icon(AppSymbols.Chevron, contentDescription = null,

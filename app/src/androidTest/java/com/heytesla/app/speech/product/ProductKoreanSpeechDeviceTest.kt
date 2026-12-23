@@ -27,7 +27,7 @@ class ProductKoreanSpeechDeviceTest {
             assertTrue(session.start())
             assertTrue(session.beginPreparation())
             assertFalse(session.beginCapture())
-            val preparation = KoreanSpeechRecognizer.prepare(context.assets)
+            val preparation = KoreanSpeechRecognizer.prepare(context.assets, com.heytesla.app.speech.SpeechCommandPhrases)
             owner = preparation.owner
             session.preparationFinished(owner != null, preparation.recognizerCleanupConfirmed, preparation.failure)
             assertNull("실제 APK 모델 준비 실패", preparation.failure)

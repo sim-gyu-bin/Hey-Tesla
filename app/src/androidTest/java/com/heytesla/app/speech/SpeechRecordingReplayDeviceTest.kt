@@ -35,7 +35,7 @@ class SpeechRecordingReplayDeviceTest {
             else SpeechRecordingStore(context)
         val recordings = store.list().asReversed()
         val before = Debug.getPss()
-        val preparation = ProductVoiceModels.prepare(context.assets, SystemClock::elapsedRealtime) { false }
+        val preparation = ProductVoiceModels.prepare(context.assets, SystemClock::elapsedRealtime, SpeechCommandPhrases) { false }
         val owner = requireNotNull(preparation.owner) { "모델 준비 실패: ${preparation.failure}" }
         try {
             Log.i(TAG, "product count=${recordings.size} loadMs=${preparation.loadMs} " +
@@ -168,8 +168,8 @@ class SpeechRecordingReplayDeviceTest {
             "failure=${result.failure} " +
             "accepted=$accepted reason=${gate.reason} cleanup=${result.cleanupFailures}")
         assertEquals("$name 정리 실패", emptyList<String>(), result.cleanupFailures)
-        val shadow = KoreanSpeechRecognizer.decode(context.assets, pcm, size)
-            .shadowTranscript().judged(SpeechCommandPhrases.normalizedSentence)
+        val shadow = KoreanSpeechRecognizer.decode(context.assets, pcm, size, SpeechCommandPhrases)
+            .shadowTranscript().judged(SpeechCommandPhrases)
         Log.i(TAG, "$name shadow matched=${shadow.matched} decision=${shadow.decision} empty=${shadow.text.isNullOrEmpty()} " +
             "failure=${shadow.failure} loadMs=${shadow.loadMs} decodeMs=${shadow.decodeMs}")
         assertNull("$name 그림자 인식 실패", shadow.failure)

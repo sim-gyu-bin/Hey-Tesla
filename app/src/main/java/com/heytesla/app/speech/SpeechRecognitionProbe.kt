@@ -23,7 +23,12 @@ import kotlinx.coroutines.withContext
 
 internal enum class SpeechTrialMode(val label: String) {
     DIRECT_MIC("온디바이스 직접 마이크"), BUFFERED_PCM("RAM PCM 인계"),
-    TTS_PCM("합성 한국어 파일 PCM"), SILENT_PCM("무음 PCM 대조")
+    TTS_PCM("합성 한국어 파일 PCM"), SILENT_PCM("무음 PCM 대조");
+
+    fun phrasesFor(confirmed: SpeechCommandPhraseSet?) = when (this) {
+        DIRECT_MIC, BUFFERED_PCM -> confirmed
+        TTS_PCM, SILENT_PCM -> SpeechCommandPhrases
+    }
 }
 
 internal enum class SpeechTrialStatus(val label: String) {
@@ -33,6 +38,7 @@ internal enum class SpeechTrialStatus(val label: String) {
 }
 
 internal data class SpeechTrialState(
+    val phrases: SpeechCommandPhraseSet? = null,
     val status: SpeechTrialStatus = SpeechTrialStatus.IDLE,
     val mode: SpeechTrialMode? = null,
     val active: Boolean = false,
@@ -80,7 +86,8 @@ internal class SpeechRecognitionProbe(
     private var restartRequired = false
     private val gateway = DryRunVehicleGateway()
 
-    private class Trial(val mode: SpeechTrialMode, val started: Long, val session: SessionPolicy.Session) {
+    private class Trial(val mode: SpeechTrialMode, val started: Long, val session: SessionPolicy.Session,
+        val phrases: SpeechCommandPhraseSet) {
         /** 수동 마이크 시험만 PCM·최종 원문을 저장한다. 합성·무음 파일 입력은 제외한다. */
         val savesRecording = mode == SpeechTrialMode.DIRECT_MIC || mode == SpeechTrialMode.BUFFERED_PCM
         val command = DiagnosticCommandPolicy(session.deadline)
@@ -117,6 +124,12 @@ internal class SpeechRecognitionProbe(
         mainThread()
         if (restartRequired) { runtime.event("SPEECH_TRIAL_RESTART_REQUIRED"); return }
         if (current != null) { runtime.event("SPEECH_TRIAL_BUSY"); return }
+        val phrases = mode.phrasesFor(runtime.state.value.wakeWord.phrases)
+        if (phrases == null) {
+            state.value = SpeechTrialState(status = SpeechTrialStatus.FAILED, mode = mode,
+                reason = "PRODUCT_WAKE_WORD_UNAVAILABLE")
+            return
+        }
         var session: SessionPolicy.Session? = null
         val rejected = when {
             !koKrInstalled -> "KO_KR_NOT_INSTALLED"
@@ -132,9 +145,9 @@ internal class SpeechRecognitionProbe(
             runtime.event("SPEECH_TRIAL_$rejected", rejectedSummary(mode, rejected))
             return
         }
-        val trial = Trial(mode, runtime.now(), checkNotNull(session))
+        val trial = Trial(mode, runtime.now(), checkNotNull(session), phrases)
         current = trial
-        state.value = SpeechTrialState(status = SpeechTrialStatus.STARTING, mode = mode, active = true)
+        state.value = SpeechTrialState(status = SpeechTrialStatus.STARTING, mode = mode, active = true, phrases = phrases)
         runtime.event("SPEECH_TRIAL_START_${mode.name}")
         scope.launch { runTrial(trial) }
     }
@@ -255,7 +268,7 @@ internal class SpeechRecognitionProbe(
         val elapsed = runtime.now() - trial.started
         trial.finished = true
         state.value = SpeechTrialState(
-            status = outcome.status, mode = trial.mode, reason = outcome.reason,
+            status = outcome.status, mode = trial.mode, reason = outcome.reason, phrases = trial.phrases,
             samples = trial.size / 2L, pcmBytesWritten = trial.acceptedBytes,
             finalReceived = outcome.finalReceived, phraseMatched = outcome.matched,
             confidence = outcome.confidence, elapsedMs = elapsed, decision = outcome.decision,
@@ -360,7 +373,7 @@ internal class SpeechRecognitionProbe(
             runtime.now() >= trial.session.deadline -> Outcome(SpeechTrialStatus.TIMED_OUT, "SESSION_EXPIRED")
             recognized.failure == "RECOGNITION_TIMEOUT" -> Outcome(SpeechTrialStatus.TIMED_OUT, "RECOGNITION_TIMEOUT")
             recognized.failure != null -> failure(recognized.failure)
-            else -> recognitionOutcome(recognized.segments.size, candidates)
+            else -> recognitionOutcome(recognized.segments.size, candidates, trial.phrases)
         }
         // 사용자 중단 회차는 원문을 화면에도 올리지 않는다. 실패·만료 회차는 받은 후보를 그대로 보여 준다.
         if (outcome.status == SpeechTrialStatus.CANCELED) return outcome
@@ -376,32 +389,32 @@ internal class SpeechRecognitionProbe(
         fun stopped() = trial.canceled.get() || !runtime.activityVisible || runtime.now() >= trial.session.deadline
         if (stopped()) return null
         val recognized = withContext(Dispatchers.Default) {
-            KoreanSpeechRecognizer.decode(app.assets, pcm, trial.size, ::stopped)
+            KoreanSpeechRecognizer.decode(app.assets, pcm, trial.size, trial.phrases, ::stopped)
         }
         if (!recognized.cleanupConfirmed) {
             trial.cleanupFailures.add("SHADOW_CLEANUP_FAILED")
             trial.releaseUncertain.set(true)
         }
-        return if (stopped()) null else recognized.shadowTranscript().judged(SpeechCommandPhrases.normalizedSentence)
+        return if (stopped()) null else recognized.shadowTranscript().judged(trial.phrases)
     }
 
     /**
      * n-best 중 하나라도 기대 문장과 같으면 일치로 본다. 판정은 어느 후보든 취소면 취소,
      * 아니면 명령 후보가 있으면 후보, 그 외에는 1순위 판정이다. 점수는 (0, 1] 유한값만 남긴다.
      */
-    private fun recognitionOutcome(segments: Int, candidates: List<SttHypothesis>): Outcome {
+    private fun recognitionOutcome(segments: Int, candidates: List<SttHypothesis>, phrases: SpeechCommandPhraseSet): Outcome {
         val normalized = candidates.map { SpeechCommandParser.normalize(it.text) }
         val first = normalized.indexOfFirst { it.isNotEmpty() }
         if (first < 0) return failure("NO_FINAL_RESULT")
-        val matched = normalized.indexOf(SpeechCommandPhrases.normalizedSentence)
+        val matched = normalized.indexOf(phrases.normalizedSentence)
         val picked = if (matched >= 0) matched else first
         val decisions = normalized.filter { it.isNotEmpty() && it.length <= SpeechCommandParser.MAX_NORMALIZED_LENGTH }
-            .map(SpeechCommandParser::decideNormalized)
+            .map { SpeechCommandParser.decideNormalized(it, phrases) }
         val decision = when {
             SpeechCommandDecision.COMMAND_CANCELED in decisions -> SpeechCommandDecision.COMMAND_CANCELED
             SpeechCommandDecision.FRUNK_OPEN_CANDIDATE in decisions -> SpeechCommandDecision.FRUNK_OPEN_CANDIDATE
             normalized[first].length <= SpeechCommandParser.MAX_NORMALIZED_LENGTH ->
-                SpeechCommandParser.decideNormalized(normalized[first])
+                SpeechCommandParser.decideNormalized(normalized[first], phrases)
             else -> null
         }
         return Outcome(

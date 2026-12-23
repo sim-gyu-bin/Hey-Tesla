@@ -227,7 +227,7 @@ class VehicleVinRuntimeDeviceTest {
             val device = requireNotNull(app.getSystemService(android.bluetooth.BluetoothManager::class.java).adapter)
                 .getRemoteDevice("AA:BB:CC:DD:EE:03")
             val request = TeslaServiceConnectionRequest(ObservationService(), "unarmed-service-request", 1, 1, 1,
-                device, runtime.now() * 1_000_000, runtime.now() + 180_000)
+                device, runtime.now() * 1_000_000, runtime.now() + 180_000, runtime.state.value.wakeWord.phrases)
             assertSame(device, request.device)
             assertEquals("FIELD_OWNER_NOT_ARMED", runtime.serviceConnectionOwnerReason(request))
             assertNull(runtime.acquireServiceConnection(request))

@@ -36,18 +36,18 @@ internal object SpeechCommandParser {
     }
 
     /** 한 문장 진단. 상한을 넘으면 `null`(판정 없음)이다. */
-    fun decide(sentence: String): SpeechCommandDecision? {
+    fun decide(sentence: String, phrases: SpeechCommandPhraseSet = SpeechCommandPhrases): SpeechCommandDecision? {
         val normalized = normalize(sentence)
-        return if (normalized.length > MAX_NORMALIZED_LENGTH) null else decideNormalized(normalized)
+        return if (normalized.length > MAX_NORMALIZED_LENGTH) null else decideNormalized(normalized, phrases)
     }
 
     /** 이미 [normalize]한 인식 후보 문자열을 판정한다. */
-    fun decideNormalized(normalized: String): SpeechCommandDecision {
-        val wakeWord = SpeechCommandPhrases.normalizedWakeWord
+    fun decideNormalized(normalized: String, phrases: SpeechCommandPhraseSet): SpeechCommandDecision {
+        val wakeWord = phrases.normalizedWakeWord
         if (!normalized.startsWith(wakeWord)) return SpeechCommandDecision.WAKE_MISSING
         if (CANCEL_MARKERS.any { normalized.indexOf(it, wakeWord.length) >= 0 }) return SpeechCommandDecision.COMMAND_CANCELED
         if (normalized.length == wakeWord.length) return SpeechCommandDecision.COMMAND_MISSING
-        val command = SpeechCommandPhrases.normalizedCommand
+        val command = phrases.normalizedCommand
         return if (normalized.length == wakeWord.length + command.length &&
             normalized.regionMatches(wakeWord.length, command, 0, command.length)) {
             SpeechCommandDecision.FRUNK_OPEN_CANDIDATE

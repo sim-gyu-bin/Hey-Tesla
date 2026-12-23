@@ -129,6 +129,8 @@ internal fun SettingsScreen(
                     RelayDivider(start = 14)
                     SettingsDetailContent { ProductVoiceConsentSection(state, actions.setProductVoiceConsent) }
                     RelayDivider(start = 14)
+                    WakeWordSection(state, actions)
+                    RelayDivider(start = 14)
                     SettingsDetailContent {
                         val enabled = state.productHapticsEnabled
                         Row(

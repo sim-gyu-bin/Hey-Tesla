@@ -37,6 +37,9 @@ import com.heytesla.app.vehicle.key.VehicleVinStatus
 import com.heytesla.app.vehicle.key.VehicleVinStore
 import com.heytesla.app.speech.product.ProductVoiceCompletion
 import com.heytesla.app.speech.product.ProductHapticPreference
+import com.heytesla.app.speech.SpeechCommandPhraseSet
+import com.heytesla.app.speech.product.ProductWakeWordPreference
+import com.heytesla.app.speech.product.WakeWordState
 import com.heytesla.app.speech.product.ProductVoiceHaptics
 import com.heytesla.app.speech.product.ProductVoiceModels
 import com.heytesla.app.speech.product.ProductVoiceSession
@@ -82,6 +85,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executor
@@ -92,6 +96,11 @@ class DiagnosticApp : Application() {
     private val hapticPreferences = mutableMapOf<String, ProductHapticPreference>()
     internal fun hapticPreference(name: String) = hapticPreferences.getOrPut(name) {
         ProductHapticPreference(this, name)
+    }
+
+    private val wakeWords = mutableMapOf<String, ProductWakeWordPreference>()
+    @Synchronized internal fun wakeWordPreference(name: String) = wakeWords.getOrPut(name) {
+        ProductWakeWordPreference.create(this, name)
     }
 
     lateinit var runtime: DiagnosticRuntime
@@ -157,6 +166,7 @@ data class DiagnosticState(
     val productHapticsEnabled: Boolean = true,
     val productHapticsPending: Boolean = true,
     val productHapticsPreferenceFailed: Boolean = false,
+    val wakeWord: WakeWordState = WakeWordState(),
     val productTranscriptSavedCount: Int = 0,
     val productTranscriptWriteFailure: String? = null,
     val productVoiceResults: List<ProductVoiceTranscriptRecord> = emptyList(),
@@ -236,6 +246,7 @@ class DiagnosticRuntime private constructor(
     private val pendingBleAdvertisedName = BlePendingAdvertisedName()
     private val fieldMarker = app.getSharedPreferences(fieldMarkerName, Context.MODE_PRIVATE)
     private val hapticPreference = app.hapticPreference(fieldMarkerName)
+    private val wakeWordPreference = app.wakeWordPreference(fieldMarkerName)
     internal val productHaptics = ProductVoiceHaptics(
         { state.value.productHapticsEnabled && !state.value.productHapticsPending },
         ProductVoiceHaptics.AndroidDriver(app),
@@ -560,7 +571,7 @@ class DiagnosticRuntime private constructor(
             now = { now() }, requireFresh = requireFresh,
             associationMatches = { singleAssociationId() == request.associationId },
             targetReason = { vehicleVinController.readinessReason() },
-            fieldReason = { fieldReadinessReason() ?: productVoicePreparationReason() },
+            fieldReason = { fieldReadinessReason() ?: productVoicePreparationReason(request) },
         )
     }
 
@@ -610,6 +621,24 @@ class DiagnosticRuntime private constructor(
         if (matchesServiceConnection(teslaServiceConnectionRequest, owner, token, attempt)) teslaKeyProbe.cancel(reason)
     }
 
+    internal fun canEditWakeWord(): Boolean = activityVisible && !state.value.wakeWord.pending &&
+        app.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false
+
+    internal fun wakeWordError(raw: String) = wakeWordPreference.inputError(raw)
+
+    internal fun saveWakeWord(raw: String): Boolean {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        if (!canEditWakeWord() || wakeWordError(raw) != null) return false
+        val previous = state.value.wakeWord
+        update { it.copy(wakeWord = previous.saving()) }
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { wakeWordPreference.save(previous, raw) }
+            // Main에서 저장 성공을 게시한 뒤에 생성되는 요청만 새 문장을 받는다.
+            update { it.copy(wakeWord = result) }
+        }
+        return true
+    }
+
     fun setProductHaptics(value: Boolean) {
         check(Looper.myLooper() == Looper.getMainLooper())
         if (state.value.productHapticsPending || !activityVisible ||
@@ -638,7 +667,12 @@ class DiagnosticRuntime private constructor(
     internal fun preloadProductVoice(request: TeslaServiceConnectionRequest, token: Long) {
         if (teslaServiceConnectionRequest !== request || request.monitoring ||
             teslaKeyReadinessReason(token, requireFresh = false, serviceConnection = request) != null) return
-        request.voicePreload.start(scope) { canceled -> ProductVoiceModels.prepare(app.assets, ::now, canceled) }
+        startVoicePreload(request)
+    }
+
+    private fun startVoicePreload(request: TeslaServiceConnectionRequest) {
+        val phrases = request.phrases ?: return
+        request.voicePreload.start(scope) { canceled -> ProductVoiceModels.prepare(app.assets, ::now, phrases, canceled) }
     }
 
     internal suspend fun takeProductModels(id: Long, service: ProductMicrophoneService): ProductVoiceModels.Preparation? {
@@ -724,9 +758,10 @@ class DiagnosticRuntime private constructor(
     }
 
 
-    internal fun productVoicePreparationReason(): String? = when {
+    private fun productVoicePreparationReason(request: TeslaServiceConnectionRequest): String? = when {
         diagnosticCleanupUncertain || state.value.teslaKeyCleanupFailed -> "LOCAL_CLEANUP_FAILED_RESTART_REQUIRED"
         !state.value.productVoiceConsent -> "PRODUCT_VOICE_CONSENT_REQUIRED"
+        request.phrases == null -> "PRODUCT_WAKE_WORD_UNAVAILABLE"
         !granted(Manifest.permission.RECORD_AUDIO) -> "MIC_PERMISSION_REQUIRED"
         assistant?.productVoiceAvailable() != true ->
             if (assistantActive()) "ASSISTANT_NOT_READY" else "DEFAULT_ASSISTANT_REQUIRED"
@@ -773,7 +808,7 @@ class DiagnosticRuntime private constructor(
             return
         }
         // 준비 단계에서 이미 시작한 경우 같은 작업을 이어받는다. 여기까지도 마이크는 열지 않는다.
-        request.voicePreload.start(scope) { canceled -> ProductVoiceModels.prepare(app.assets, ::now, canceled) }
+        startVoicePreload(request)
         val lease = ProductVoiceLease(++nextProductVoiceId, request,
             vehicleVinSnapshot() ?: return, request.associationId)
         productVoiceLease = lease
@@ -803,18 +838,18 @@ class DiagnosticRuntime private constructor(
         val lease = productVoiceLease ?: return "LEASE_LOST"
         if (lease.id != id || lease.sealed || teslaServiceConnectionRequest !== lease.request) return "LEASE_LOST"
         if (vehicleVinSnapshot() != lease.vin || singleAssociationId() != lease.associationId) return "ASSOCIATION_CHANGED"
-        productVoicePreparationReason()?.let { return it }
+        productVoicePreparationReason(lease.request)?.let { return it }
         serviceConnectionOwnerReason(lease.request, requireFresh = false)?.let { return it }
         return serviceParkReason(productParkState, now(), System.currentTimeMillis())
     }
 
-    internal fun productVoiceServiceStarted(id: Long, service: ProductMicrophoneService): Boolean {
+    internal fun productVoiceServiceStarted(id: Long, service: ProductMicrophoneService): SpeechCommandPhraseSet? {
         check(Looper.myLooper() == Looper.getMainLooper())
-        val lease = productVoiceLease ?: return false
-        if (lease.id != id || lease.service != null) return false
+        val lease = productVoiceLease ?: return null
+        if (lease.id != id || lease.service != null) return null
         // 거부된 최초 start도 정리 완료를 이 인스턴스에서만 받는다.
         lease.service = service
-        return productVoiceAllowed(id) == null
+        return if (productVoiceAllowed(id) == null) lease.request.phrases else null
     }
 
     internal fun productVoiceChanged(id: Long, value: ProductVoiceState) {
@@ -983,6 +1018,10 @@ class DiagnosticRuntime private constructor(
     init {
         val consent = try { fieldMarker.getBoolean("product_voice_consent", false) } catch (_: Exception) { false }
         update { it.copy(productVoiceConsent = consent) }
+        scope.launch {
+            val restored = withContext(Dispatchers.IO) { wakeWordPreference.restore() }
+            update { it.copy(wakeWord = restored) }
+        }
         loadOrSaveHaptics()
         restoreProductVoiceResults()
         vehicleVinController.restore()
