@@ -233,6 +233,36 @@ class ProductVoiceRuntimeDeviceTest {
         assertNoRawInGeneralStateOrLog(fixture, "SYNTHETIC_PRIVATE_FAILURE")
     }
 
+    @Test fun guardRejectionCorrelatesFieldDiagnosticAndSchema2ReasonWithoutRetainingInput() {
+        lateinit var fixture: Fixture
+        val guard = ProductVoiceGuardReason.SECONDARY_MULTIPLE_REGIONS
+        val privateText = "SYNTHETIC_PRIVATE_GUARD_RESULT"
+        instrumentation.runOnMainSync {
+            fixture = reservedRuntime(backendPresent = true, transcriptReadiness = { null })
+            fixture.runtime.productVoiceDiagnosed(fixture.id, fixture.service,
+                ProductVoiceDiagnostic("FAILURE", utteranceBytes = 32_000,
+                    microphoneReleased = true, streamCleanupConfirmed = true, guardReason = guard),
+                privateText, guard.code)
+            val result = fixture.runtime.state.value.productVoiceResults.single()
+            assertNull(result.text)
+            assertEquals(guard.code, result.reason)
+            assertNoVehicleDispatch(fixture.runtime)
+        }
+        val transcript = drainTranscripts(fixture).single()
+        val field = diagnosticRows(fixture).single()
+        assertEquals(field.getLong("elapsedMs"), transcript.getLong("elapsedRealtimeMs"))
+        assertEquals(2, transcript.getInt("schemaVersion"))
+        assertTrue(transcript.isNull("text"))
+        assertEquals("PRODUCT_VOICE_GUARD_SECONDARY_MULTIPLE_REGIONS", transcript.getString("reason"))
+        val result = ProductVoiceTranscriptStore(fixture.transcriptRoot).readRecent().records.single()
+        assertEquals(guard, result.diagnostic.guardReason)
+        val diagnostic = field.getJSONObject("productVoiceDiagnostic")
+        assertEquals(transcript.getString("reason"), diagnostic.getString("guardReason"))
+        assertEquals("FAILURE", diagnostic.getString("outcome"))
+        assertTrue(diagnostic.isNull("decodeMs"))
+        assertNoRawInGeneralStateOrLog(fixture, privateText)
+    }
+
     @Test fun staleParkReadinessCancellationAndLateResultsNeverPersistRawTextButKeepFailureSummary() {
         lateinit var fixture: Fixture
         val text = "SYNTHETIC_PRIVATE_REJECTED"

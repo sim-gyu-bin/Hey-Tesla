@@ -116,6 +116,14 @@ PRODUCT_EVENTS = set('PRODUCT_VOICE_CONSENT_GRANTED PRODUCT_VOICE_CONSENT_REVOKE
 PRODUCT_VOICE_DIAGNOSTIC_EVENT = 'PRODUCT_VOICE_DIAGNOSTIC'
 PRODUCT_EVENTS.add(PRODUCT_VOICE_DIAGNOSTIC_EVENT)
 PRODUCT_VOICE_OUTCOMES = {'PREPARED', 'EMPTY', 'GRAMMAR_NO_MATCH', 'TRUNCATED', 'ACCEPTED', 'FAILURE', 'SEALED', 'CLOSED'}
+PRODUCT_VOICE_GUARD_REASONS = {
+    'PRODUCT_VOICE_GUARD_INTERNAL_GAP',
+    'PRODUCT_VOICE_GUARD_TRAILING_RELATIVE_LEVEL',
+    'PRODUCT_VOICE_GUARD_TRAILING_ABSOLUTE_LEVEL',
+    'PRODUCT_VOICE_GUARD_SECONDARY_MULTIPLE_REGIONS',
+    'PRODUCT_VOICE_GUARD_SECONDARY_NO_SPEECH',
+    'PRODUCT_VOICE_GUARD_TAIL_OBSERVATION_INCOMPLETE',
+}
 PRODUCT_VOICE_BOOLS = ('modelReused', 'microphoneReleased', 'streamCleanupConfirmed', 'recognizerCleanupConfirmed')
 PRODUCT_VOICE_CAPTURE_KEYS = ('utteranceBytes', 'voicedBytes', 'suppressedOnsets',
     'silenceBytesAtEnd', 'captureMs', 'decodeMs', 'modelReused')
@@ -206,12 +214,17 @@ def product_state(value, version):
             PRODUCT_ENUMS['connectionStage'] | PRODUCT_WAKE_STAGES)
         for key in ('connectionReason', 'productVoiceReason'):
             safe[key] = allowed(value.get(key), PRODUCT_REASONS | PRODUCT_WAKE_REASONS)
+    if version >= 39 and safe['productVoiceReason'] is None:
+        safe['productVoiceReason'] = allowed(value.get('productVoiceReason'), PRODUCT_VOICE_GUARD_REASONS)
+        guard = safe['productVoiceReason']
+        if guard is not None and value.get('connectionReason') == guard:
+            safe['connectionReason'] = guard
     safe.update({key: value.get(key) if type(value.get(key)) is bool else None for key in PRODUCT_BOOLS})
     return safe
 
 
 def product_voice_diagnostic(value, version, event):
-    """전용 schema39 사건의 bounded 수치·실제 bool만 보존하며 원문은 복사하지 않는다."""
+    """전용 schema39 사건의 수치·bool·고정 거절 코드만 보존하며 원문은 복사하지 않는다."""
     if version < 39 or event != PRODUCT_VOICE_DIAGNOSTIC_EVENT or not isinstance(value, dict):
         return None
     outcome = allowed(value.get('outcome'), PRODUCT_VOICE_OUTCOMES)
@@ -232,6 +245,9 @@ def product_voice_diagnostic(value, version, event):
     if outcome in {'PREPARED', 'CLOSED'}:
         safe.update(dict.fromkeys(PRODUCT_VOICE_CAPTURE_KEYS))
     audio_clean = safe['microphoneReleased'] is True and safe['streamCleanupConfirmed'] is True
+    safe['guardReason'] = (allowed(value.get('guardReason'), PRODUCT_VOICE_GUARD_REASONS)
+                           if outcome == 'FAILURE' and utterance and audio_clean and value.get('decodeMs') is None
+                           else None)
     if ((outcome in {'EMPTY', 'GRAMMAR_NO_MATCH', 'ACCEPTED'} and not audio_clean) or
             (outcome in {'ACCEPTED', 'CLOSED'} and safe['recognizerCleanupConfirmed'] is not True)):
         safe['outcome'] = None
@@ -255,7 +271,7 @@ def summarize_product(points):
             session = {
                 'processId': point['processId'], 'trialId': point['trialId'], 'segment': point['segment'],
                 'firstLine': point['line'], 'lastLine': point['line'], 'startObserved': started,
-                'eventCounts': {}, 'commandAcceptedCount': 0, 'voiceOutcomes': None,
+                'eventCounts': {}, 'commandAcceptedCount': 0, 'voiceOutcomes': None, 'voiceGuardReasons': None,
                 'frunkObserved': dict.fromkeys(FRUNK_STATE_KEYS),
                 'cleanupFailureObserved': False, 'microphoneCleanupConfirmed': None,
             }
@@ -273,6 +289,12 @@ def summarize_product(points):
             outcome = diagnostic['outcome']
             if outcome is not None:
                 session['voiceOutcomes'][outcome] = session['voiceOutcomes'].get(outcome, 0) + 1
+            reason = diagnostic['guardReason']
+            if reason is not None:
+                if session['voiceGuardReasons'] is None:
+                    session['voiceGuardReasons'] = {}
+                reasons = session['voiceGuardReasons']
+                reasons[reason] = reasons.get(reason, 0) + 1
         # runtime snapshot에는 이전 수동/제품 회차 bool이 남을 수 있다.
         # 이 관측 구간의 실제 전이 event와 해당 bool이 함께 있을 때만 집계한다.
         key = PRODUCT_FRUNK_EVENT_KEYS.get(event)
@@ -2064,6 +2086,7 @@ def main(argv=None):
                 print(f"제품 음성 진단 {json.dumps(point['productVoiceDiagnostic'], ensure_ascii=False, allow_nan=False)}")
         if any(point['productVoiceDiagnostic'] is not None for point in report['productEvents']):
             print('voiceOutcomes는 전용 사건의 정제된 outcome을 행당 한 번 집계하며 null은 구버전/미관측이지 0회가 아닙니다. ACCEPTED는 실제 마이크·stream·recognizer 정리 true가 필요하고 CLOSED는 recognizer 정리 true가 필요합니다. PREPARED의 recognizer 정리 false는 소유 중 관측이며 실패가 아닙니다. 진단은 fresh P·마이크 시작·차량 명령 허가나 물리 성공의 근거가 아닙니다.')
+            print('voiceGuardReasons는 거절 코드가 기록된 발화만 집계합니다. 종료 snapshot이나 코드 없는 FAILURE로 거절 사유를 추론하지 않습니다.')
         for session in report['productSessions']:
             print(f"연결·제품 음성 관측 세션 {json.dumps(session, ensure_ascii=False, allow_nan=False)}")
         if report['productEvents']:

@@ -41,6 +41,22 @@ internal object TeslaGattDeadlinePeerScenarios {
                 }
             })
         }
+        for (service in listOf(true, false)) {
+            add("connecting-deadline-not-renewed-on-retry-service-$service" to {
+                VehiclePeerHarness(serviceOwned = service).use { h ->
+                    val start = h.clock.elapsed
+                    h.session.connecting()
+                    h.clock.elapsed += 2_000
+                    h.session.connecting()
+                    val end = start + if (service) 8_000 else 20_000
+                    h.clock.elapsed = end - 1
+                    check(h.session.checkReadiness())
+                    h.clock.elapsed = end
+                    check(!h.session.checkReadiness() && h.stopStage == TeslaKeyStage.TIMED_OUT)
+                    check(h.stopCount == 1 && h.cleanupFailed == false && h.sdkWrites.isEmpty())
+                }
+            })
+        }
         add("sdk201-original-ten-second-protocol-deadline-forbids-final-chunk-reissue" to {
             VehiclePeerHarness(OfficialTeslaPeer(autoHandshake = false)).use { h ->
                 h.session.negotiatedMtu(23)
@@ -55,18 +71,18 @@ internal object TeslaGattDeadlinePeerScenarios {
                 check(h.completeOne() && h.sdkWrites.size == 3 && h.sdkWrites.last().status == 201)
                 val write = h.session.writeDeadline
                 check(write > stage && h.session.stageDeadline == stage)
-                for (delay in listOf(100L, 200L, 350L)) h.advance(delay)
-                check(h.sdkWrites.size == 6 && h.session.writePump.queued)
+                h.advance(100)
+                check(h.sdkWrites.size == 4 && h.session.writePump.queued)
                 check(h.session.writeDeadline == write && h.session.stageDeadline == stage)
                 val busy = h.sdkWrites.drop(2)
                 check(busy.all { it.status == 201 && it.bytes.contentEquals(busy.first().bytes) })
                 h.beforeWriteIssued = { h.clock.elapsed = stage }
-                h.sdkStatus = 0; h.advance(500)
+                h.sdkStatus = 0; h.advance(250)
                 check(h.session.sealed && h.stopCount == 1 && h.stopStage == TeslaKeyStage.TIMED_OUT)
                 check(h.gattObservations.last().deadlineCause == TeslaGattDeadlineCause.PROTOCOL_STAGE)
-                check(h.session.lastWrite?.writeBusyRetryCount == 3)
+                check(h.session.lastWrite?.writeBusyRetryCount == 1)
                 h.completeAll(); h.advance(30_000)
-                check(h.sdkWrites.size == 6 && h.handshakes.isEmpty() && h.requests.isEmpty())
+                check(h.sdkWrites.size == 4 && h.handshakes.isEmpty() && h.requests.isEmpty())
             }
         })
         for (loss in listOf("off", "owner", "permission")) {

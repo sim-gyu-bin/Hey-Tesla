@@ -182,8 +182,7 @@ public class CycledLeScannerForLollipop extends CycledLeScanner {
 
         if (mBeaconManager.getRawScanFilters() != null) {
             filters = mBeaconManager.getRawScanFilters();
-            settings = new ScanSettings.Builder().setScanMode(mMainScanCycleActive
-                    ? ScanSettings.SCAN_MODE_LOW_LATENCY : ScanSettings.SCAN_MODE_LOW_POWER).build();
+            settings = new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_POWER).build();
         } else if (!mMainScanCycleActive) {
             LogManager.d(TAG, "starting filtered scan in SCAN_MODE_LOW_POWER");
             settings = (new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)).build();

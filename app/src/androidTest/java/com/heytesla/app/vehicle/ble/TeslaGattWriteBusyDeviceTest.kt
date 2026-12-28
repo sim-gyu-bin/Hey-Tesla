@@ -17,7 +17,7 @@ class TeslaGattWriteBusyDeviceTest {
     @Test fun busyDelayBoundAndCancellationOnMainHandler() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val handler = Handler(Looper.getMainLooper())
-        val delays = longArrayOf(100L, 200L, 350L, 500L)
+        val delays = longArrayOf(100L, 250L)
         val maxCalls = delays.size + 1
         for (mode in listOf("accepted", "exhausted", "canceled")) {
             val barrierPassed = CountDownLatch(1)

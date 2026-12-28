@@ -218,6 +218,59 @@ class ProductVoiceDiagnosticTests(unittest.TestCase):
         self.assertEqual(session['commandAcceptedCount'], 0)
         self.assertIsNone(report['productEvents'][1]['productVoiceDiagnostic']['decodeMs'])
 
+    def test_all_guard_reasons_are_counted_per_rejected_utterance_not_per_state_snapshot(self):
+        reasons = (
+            'PRODUCT_VOICE_GUARD_INTERNAL_GAP',
+            'PRODUCT_VOICE_GUARD_TRAILING_RELATIVE_LEVEL',
+            'PRODUCT_VOICE_GUARD_TRAILING_ABSOLUTE_LEVEL',
+            'PRODUCT_VOICE_GUARD_SECONDARY_MULTIPLE_REGIONS',
+            'PRODUCT_VOICE_GUARD_SECONDARY_NO_SPEECH',
+            'PRODUCT_VOICE_GUARD_TAIL_OBSERVATION_INCOMPLETE',
+        )
+        rows = [self.row('FAILURE', i, guardReason=reason, decodeMs=None,
+                         recognizerCleanupConfirmed=False)
+                for i, reason in enumerate(reasons, 1)]
+        state = record(version=39, event='PRODUCT_VOICE_STATE_CHANGED',
+                       wallMs=BASE+7, elapsedMs=1007, state={'productVoiceReason': reasons[-1]})
+        closed = self.row('FAILURE', 8, decodeMs=None, utteranceBytes=None)
+        report = parse(self.start(), *rows, state, closed)
+        points = report['productEvents']
+        self.assertEqual([point['productVoiceDiagnostic']['guardReason'] for point in points[1:7]],
+                         list(reasons))
+        self.assertEqual(points[7]['state']['productVoiceReason'], reasons[-1])
+        self.assertIsNone(points[8]['productVoiceDiagnostic']['guardReason'])
+        session, = report['productSessions']
+        self.assertEqual(session['voiceOutcomes'], {'FAILURE': 7})
+        self.assertEqual(session['voiceGuardReasons'], dict.fromkeys(reasons, 1))
+        self.assertEqual(session['commandAcceptedCount'], 0)
+
+    def test_guard_reason_requires_a_schema39_rejected_slice_with_no_decode(self):
+        code = 'PRODUCT_VOICE_GUARD_INTERNAL_GAP'
+        secret = 'PRODUCT_VOICE_GUARD_PRIVATE_TRANSCRIPT_PCM'
+        denied = (
+            {'guardReason': secret}, {'guardReason': {'pcm': secret}}, {'guardReason': 1},
+            {'outcome': 'TRUNCATED'}, {'outcome': 'ACCEPTED'}, {'utteranceBytes': 0},
+            {'decodeMs': 1}, {'decodeMs': '0'}, {'microphoneReleased': False},
+            {'streamCleanupConfirmed': 1},
+        )
+        for override in denied:
+            with self.subTest(override=override):
+                row = self.row('FAILURE', decodeMs=None, guardReason=code)
+                row['productVoiceDiagnostic'].update(override, text=secret, pcm=secret)
+                report = parse(self.start(), row)
+                self.assertIsNone(report['productEvents'][1]['productVoiceDiagnostic']['guardReason'])
+                self.assertIsNone(report['productSessions'][0]['voiceGuardReasons'])
+                self.assertNotIn(secret, json.dumps(report))
+        injected = dict(self.row('FAILURE', decodeMs=None, guardReason=code), version=38)
+        self.assertEqual(parse(injected)['productEvents'], [])
+        self.assertIsNone(product_state({'productVoiceReason': code}, 38)['productVoiceReason'])
+        self.assertIsNone(product_state({'connectionReason': code}, 39)['connectionReason'])
+        paired = {'connectionReason': code, 'productVoiceReason': code}
+        self.assertEqual(product_state(paired, 39)['connectionReason'], code)
+        self.assertIsNone(product_state(paired, 38)['connectionReason'])
+        self.assertIsNone(product_state(dict(paired, productVoiceReason=secret), 39)['connectionReason'])
+        self.assertIsNone(product_state(dict(paired, connectionReason=secret), 39)['connectionReason'])
+
     def test_only_dedicated_sanitized_outcomes_are_counted_without_granting_control(self):
         rows = [self.start(),
             self.row('PREPARED', 1, recognizerCleanupConfirmed=False),

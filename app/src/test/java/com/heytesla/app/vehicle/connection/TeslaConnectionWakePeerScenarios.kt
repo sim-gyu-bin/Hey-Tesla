@@ -88,20 +88,18 @@ internal object TeslaConnectionWakePeerScenarios {
         check(h.session.stageDeadline == minOf(h.session.deadline, h.clock.elapsed + 10_000))
     }
 
-    /** Leaves the fourth reissue waiting, with every earlier SDK write still unaccepted. */
+    /** Leaves the second reissue waiting, with every earlier SDK write still unaccepted. */
     private fun advanceToFinalBusyWakeRetry(h: VehiclePeerHarness) {
         val first = h.wakeWrites().single()
         val deadline = h.session.writeDeadline
-        for ((index, delay) in listOf(100L, 200L, 350L).withIndex()) {
-            h.advance(delay - 1)
-            check(h.wakeWrites().size == index + 1)
-            h.advance(1)
-            val writes = h.wakeWrites()
-            check(writes.size == index + 2)
-            check(writes.last().status == 201 && writes.last().bytes.contentEquals(first.bytes))
-            check(h.session.lastWrite?.writeBusyRetryCount == index + 1)
-            check(h.session.writeDeadline == deadline && h.owner.pending == null)
-        }
+        h.advance(99)
+        check(h.wakeWrites().size == 1)
+        h.advance(1)
+        val writes = h.wakeWrites()
+        check(writes.size == 2)
+        check(writes.last().status == 201 && writes.last().bytes.contentEquals(first.bytes))
+        check(h.session.lastWrite?.writeBusyRetryCount == 1)
+        check(h.session.writeDeadline == deadline && h.owner.pending == null)
         check(h.session.writePump.queued && h.requests.map { it.kind } == listOf(BODY))
     }
 
@@ -318,21 +316,21 @@ internal object TeslaConnectionWakePeerScenarios {
                 h.replyWake(); noControl(h, voice)
             }
         })
-        add("wake-sdk201-fifth-rejection-seals-without-sixth-write" to {
+        add("wake-sdk201-third-rejection-seals-without-fourth-write" to {
             VehiclePeerHarness().use { h ->
                 val voice = VoiceAdmission(h)
                 beginBusyWake(h)
                 advanceToFinalBusyWakeRetry(h)
-                h.advance(499)
-                check(h.wakeWrites().size == 4)
+                h.advance(249)
+                check(h.wakeWrites().size == 2)
                 h.advance(1)
                 val writes = h.wakeWrites()
-                check(writes.size == 5 && writes.all { it.status == 201 && it.bytes.contentEquals(writes.first().bytes) })
-                check(h.session.lastWrite?.writeBusyRetryCount == 4)
+                check(writes.size == 3 && writes.all { it.status == 201 && it.bytes.contentEquals(writes.first().bytes) })
+                check(h.session.lastWrite?.writeBusyRetryCount == 2)
                 check(h.session.lastWrite?.writeCallbackStatus == null)
                 check(h.session.sealed && h.stopCount == 1 && h.stopReason == "GATT_WRITE_REJECTED")
                 h.sdkStatus = 0; h.completeAll(); h.advance(30_000)
-                check(h.wakeWrites().size == 5 && h.wakeFactoryCalls == 1 && h.owner.pending == null)
+                check(h.wakeWrites().size == 3 && h.wakeFactoryCalls == 1 && h.owner.pending == null)
                 check(h.requests.map { it.kind } == listOf(BODY))
                 noControl(h, voice)
             }
@@ -358,26 +356,28 @@ internal object TeslaConnectionWakePeerScenarios {
                             "consent" -> h.productConsent = false
                         }
                     }
-                    h.sdkStatus = 0; h.advance(500)
+                    h.sdkStatus = 0; h.advance(250)
                     check(attempted && h.session.sealed && h.stopCount == 1 && h.stopReason == reason)
                     h.completeAll(); h.advance(30_000)
-                    check(h.wakeWrites().size == 4 && h.session.lastWrite?.writeBusyRetryCount == 3)
+                    check(h.wakeWrites().size == 2 && h.session.lastWrite?.writeBusyRetryCount == 1)
                     check(h.requests.map { it.kind } == listOf(BODY) && h.wakeFactoryCalls == 1)
                     noControl(h, voice)
                 }
             })
         }
-        for ((bodyAgeMs, reason) in listOf(
-            3_850L to "CONNECTION_WAKE_DEADLINE_EXPIRED", 3_851L to "CONNECTION_BODY_RECEIPT_STALE",
+        for ((ageAtRetry, reason) in listOf(
+            5_000L to "CONNECTION_WAKE_DEADLINE_EXPIRED", 5_001L to "CONNECTION_BODY_RECEIPT_STALE",
         )) {
-            add("wake-sdk201-original-asleep-body-age-$bodyAgeMs-invalidates-final-reissue" to {
+            add("wake-sdk201-original-asleep-body-age-$ageAtRetry-invalidates-final-reissue" to {
                 VehiclePeerHarness().use { h ->
                     val voice = VoiceAdmission(h)
-                    beginBusyWake(h, bodyAgeMs)
+                    // 프레임 생성 시에는 차량 TTL 1초를 확보하고 마지막 예약 콜백만 늦게 전달한다.
+                    val receipt = h.clock.elapsed
+                    beginBusyWake(h, bodyAgeMs = 4_000)
                     advanceToFinalBusyWakeRetry(h)
-                    h.sdkStatus = 0; h.advance(500)
+                    h.sdkStatus = 0; h.advance(receipt + ageAtRetry - h.clock.elapsed)
                     check(h.session.sealed && h.stopCount == 1 && h.stopReason == reason)
-                    check(h.wakeWrites().size == 4 && h.session.lastWrite?.writeBusyRetryCount == 3)
+                    check(h.wakeWrites().size == 2 && h.session.lastWrite?.writeBusyRetryCount == 1)
                     check(h.requests.map { it.kind } == listOf(BODY) && h.wakeFactoryCalls == 1)
                     check(h.owner.pending == null)
                     noControl(h, voice)
@@ -388,17 +388,17 @@ internal object TeslaConnectionWakePeerScenarios {
             add("wake-sdk201-${cause.name.lowercase()}-deadline-at-final-sdk-issue-forbids-reissue" to {
                 VehiclePeerHarness().use { h ->
                     val voice = VoiceAdmission(h)
-                    if (cause == TeslaGattDeadlineCause.OPERATION) h.session.deadline = h.clock.elapsed + 1_151
+                    if (cause == TeslaGattDeadlineCause.OPERATION) h.session.deadline = h.clock.elapsed + 351
                     beginBusyWake(h)
                     advanceToFinalBusyWakeRetry(h)
                     h.beforeWriteIssued = {
                         h.clock.elapsed = if (cause == TeslaGattDeadlineCause.OPERATION) h.session.deadline
                             else h.session.writeDeadline
                     }
-                    h.sdkStatus = 0; h.advance(500)
+                    h.sdkStatus = 0; h.advance(250)
                     check(h.session.sealed && h.stopCount == 1 && h.stopReason == "DEADLINE_EXPIRED")
                     check(h.gattObservations.last().deadlineCause == cause)
-                    check(h.wakeWrites().size == 4 && h.session.lastWrite?.writeBusyRetryCount == 3)
+                    check(h.wakeWrites().size == 2 && h.session.lastWrite?.writeBusyRetryCount == 1)
                     check(h.requests.map { it.kind } == listOf(BODY) && h.wakeFactoryCalls == 1)
                     noControl(h, voice)
                 }
@@ -411,13 +411,13 @@ internal object TeslaConnectionWakePeerScenarios {
                     beginBusyWake(h)
                     advanceToFinalBusyWakeRetry(h)
                     h.autoCallbacks = false
-                    h.sdkStatus = 0; h.advance(500)
-                    check(h.wakeWrites().map { it.status } == listOf(201, 201, 201, 201, 0))
-                    check(h.session.lastWrite?.writeBusyRetryCount == 4)
+                    h.sdkStatus = 0; h.advance(250)
+                    check(h.wakeWrites().map { it.status } == listOf(201, 201, 0))
+                    check(h.session.lastWrite?.writeBusyRetryCount == 2)
                     check(h.requests.map { it.kind } == listOf(BODY, WAKE) && h.owner.pending != null)
                     h.replyWake() // Authenticated ACK is queued until the native write completes.
                     h.advance(1_000)
-                    check(h.wakeWrites().size == 5 && !h.session.sealed && h.owner.pending != null)
+                    check(h.wakeWrites().size == 3 && !h.session.sealed && h.owner.pending != null)
                     if (callback == "busy") {
                         h.callbackStatus = 201
                         check(h.completeOne() && h.session.lastWrite?.writeCallbackStatus == 201)
@@ -428,7 +428,7 @@ internal object TeslaConnectionWakePeerScenarios {
                     }
                     check(h.session.sealed && h.stopReason == reason && h.stopCount == 1)
                     h.completeAll(); h.advance(30_000)
-                    check(h.wakeWrites().size == 5 && h.wakeFactoryCalls == 1)
+                    check(h.wakeWrites().size == 3 && h.wakeFactoryCalls == 1)
                     check(h.requests.map { it.kind } == listOf(BODY, WAKE))
                     noControl(h, voice)
                 }
@@ -724,7 +724,7 @@ internal object TeslaConnectionWakePeerScenarios {
                 }
             })
         }
-        add("wake-mtu23-four-sdk201-on-second-chunk-reissue-identical-chunk-not-accepted-prefix-or-frame" to {
+        add("wake-mtu23-two-sdk201-on-second-chunk-reissue-identical-chunk-not-accepted-prefix-or-frame" to {
             VehiclePeerHarness().use { h ->
                 val voice = VoiceAdmission(h)
                 h.session.negotiatedMtu(23)
@@ -748,23 +748,21 @@ internal object TeslaConnectionWakePeerScenarios {
                 val stage = h.session.stageDeadline
                 val write = h.session.writeDeadline
                 noControl(h, voice)
-                for ((index, delay) in listOf(100L, 200L, 350L).withIndex()) {
-                    h.advance(delay - 1)
-                    check(h.wakeWrites().size == index + 2)
-                    h.advance(1)
-                    val retries = h.wakeWrites()
-                    check(retries.size == index + 3 && retries.last().status == 201)
-                    check(prefix[1].bytes.contentEquals(retries.last().bytes))
-                    check(h.session.writeDeadline == write && h.session.lastWrite?.writeBusyRetryCount == index + 1)
-                }
-                h.sdkStatus = 0; h.advance(499)
-                check(h.wakeWrites().size == 5)
+                h.advance(99)
+                check(h.wakeWrites().size == 2)
+                h.advance(1)
+                val retries = h.wakeWrites()
+                check(retries.size == 3 && retries.last().status == 201)
+                check(prefix[1].bytes.contentEquals(retries.last().bytes))
+                check(h.session.writeDeadline == write && h.session.lastWrite?.writeBusyRetryCount == 1)
+                h.sdkStatus = 0; h.advance(249)
+                check(h.wakeWrites().size == 3)
                 h.advance(1)
                 val complete = h.wakeWrites()
-                check(complete.size > 5 && complete[5].status == 0)
-                check(prefix[1].bytes.contentEquals(complete[5].bytes))
+                check(complete.size > 3 && complete[3].status == 0)
+                check(prefix[1].bytes.contentEquals(complete[3].bytes))
                 check(prefix[0].bytes.contentEquals(complete[0].bytes))
-                assertMtu23WakeFrame(h, busyCount = 4)
+                assertMtu23WakeFrame(h, busyCount = 2)
                 check(h.session.deadline == overall && h.session.stageDeadline == stage)
                 check(h.requests.map { it.kind } == listOf(BODY, WAKE))
                 check("TESLA_CONNECTION_WAKE_ACKNOWLEDGED" !in h.events)

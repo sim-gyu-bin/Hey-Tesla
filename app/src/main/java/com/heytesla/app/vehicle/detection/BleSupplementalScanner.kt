@@ -132,6 +132,7 @@ internal class BleSupplementalScanner(
         if (!scanPermission()) { fail("BLE_SCAN_PERMISSION_REVOKED", FAILURE_PERMISSION); return }
         try {
             val latest = selected.latestMatching(results,
+                isConnectable = { it.isConnectable },
                 advertisedName = { it.scanRecord?.deviceName },
                 timestamp = { it.timestampNanos },
             ) ?: return
@@ -144,7 +145,7 @@ internal class BleSupplementalScanner(
         if (!owns(identity, source)) return
         if (!scanPermission()) { fail("BLE_SCAN_PERMISSION_REVOKED", FAILURE_PERMISSION); return }
         try {
-            if (selected.matches(result.scanRecord?.deviceName)) deliver(result)
+            if (result.isConnectable && selected.matches(result.scanRecord?.deviceName)) deliver(result)
         } catch (_: SecurityException) { fail("BLE_SCAN_PERMISSION_REVOKED", FAILURE_PERMISSION) }
         catch (_: Exception) { fail("BLE_SCAN_DELIVERY_FAILED", FAILURE_DELIVERY) }
     }

@@ -1,8 +1,6 @@
 package com.heytesla.app.vehicle.detection
 
 import com.heytesla.app.DiagnosticApp
-import com.heytesla.app.vehicle.ble.BleProbeState
-import com.heytesla.app.vehicle.ble.BleProbeStatus
 
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
@@ -39,7 +37,7 @@ class BleNameDetectionDeviceTest {
             assertEquals(0L, h.policy.attemptCount)
             val actual = result("AA:BB:CC:DD:EE:03", firstName, h.time, -60)
             delivery.result(actual)
-            assertEquals(1L, h.policy.attemptCount)
+            assertEquals(0L, h.policy.attemptCount)
             assertSame(actual, h.samples.last().source)
             assertSame(actual.device, h.samples.last().device)
             assertEquals(h.time, h.samples.last().received)
@@ -50,6 +48,10 @@ class BleNameDetectionDeviceTest {
             assertEquals(2L, h.policy.acceptedAdvertisementCount)
             delivery.result(result(null, firstName, h.time, -50))
             assertNull(h.samples.last().device) // CDM association 주소를 대신 끼우지 않는다.
+            h.time = 24_000
+            val fresh = result("AA:BB:CC:DD:EE:04", firstName, h.time, -55)
+            delivery.result(fresh)
+            assertSame(fresh, h.samples.last().source)
             assertEquals(1L, h.policy.attemptCount)
             assertNoRuntimeSessions(h, 1, 1)
         } finally { h.scanner.stop() }
@@ -78,10 +80,30 @@ class BleNameDetectionDeviceTest {
             current.result(result("AA:BB:CC:DD:EE:04", firstName, ++h.time, -65))
             assertEquals(3, h.samples.size)
             assertEquals(2L, h.policy.acceptedAdvertisementCount)
-            assertEquals(1L, h.policy.attemptCount)
+            assertEquals(0L, h.policy.attemptCount)
         } finally { h.transport.deferStop = false; h.scanner.stop() }
     }
 
+
+    @Test fun nonConnectableSingleAndBatchCannotStartOrFinishYield() = onMain {
+        val h = Harness()
+        try {
+            h.start(firstName)
+            val delivery = requireNotNull(h.transport.active)
+            val unavailable = result(null, firstName, h.time, -45, connectable = false)
+            delivery.result(unavailable)
+            delivery.results(listOf(unavailable))
+            assertTrue(h.samples.isEmpty())
+            delivery.result(result(null, firstName, h.time, -55))
+            h.time += 4_000
+            delivery.result(result(null, firstName, h.time, -45, connectable = false))
+            assertNoRuntimeSessions(h)
+            val fresh = result("AA:BB:CC:DD:EE:03", firstName, h.time, -60)
+            delivery.results(listOf(fresh, result(null, firstName, ++h.time, -45, connectable = false)))
+            assertSame(fresh, h.samples.last().source)
+            assertNoRuntimeSessions(h, 1, 1)
+        } finally { h.scanner.stop() }
+    }
 
     @Test fun nameDeliveryAcceptsRotatingAddressesAndSelectsNewestExactBatchMatch() = onMain {
         val h = Harness()
@@ -105,7 +127,7 @@ class BleNameDetectionDeviceTest {
             assertTrue(h.samples.first().first)
             assertFalse(h.samples.last().first)
             assertEquals(1L, h.policy.candidateCount)
-            assertNoRuntimeSessions(h, 1, 1)
+            assertNoRuntimeSessions(h)
         } finally { h.scanner.stop() }
     }
 
@@ -146,12 +168,11 @@ class BleNameDetectionDeviceTest {
             assertEquals(1L, h.policy.candidateCount)
             assertEquals(1, h.transport.starts)
             assertSame(delivery, h.transport.active)
-            assertNoRuntimeSessions(h, 1, 1)
-            h.finishAttempt()
-            h.time = 609_999L
+            assertNoRuntimeSessions(h)
+            h.time = 609_899L
             h.policy.tick()
             assertTrue(h.policy.present)
-            h.time = 610_000L
+            h.time = 609_900L
             h.policy.tick()
             assertFalse(h.policy.present)
             delivery.result(result("AA:BB:CC:DD:EE:03", firstName, h.time, -60))
@@ -172,7 +193,6 @@ class BleNameDetectionDeviceTest {
             assertEquals(staleAt, h.samples.single().received)
             assertEquals(0L, h.policy.candidateCount)
             delivery.result(result(null, firstName, 299_900, -60))
-            h.finishAttempt()
             val expiry = h.policy.nextWakeAt
             h.time += 10
             delivery.result(result(null, firstName, 299_900, -55))
@@ -180,7 +200,7 @@ class BleNameDetectionDeviceTest {
             assertEquals(1L, h.policy.candidateCount)
             assertEquals(expiry, h.policy.nextWakeAt)
             assertEquals(listOf(staleAt, 299_900L, 299_900L, 299_850L), h.samples.map { it.received })
-            assertNoRuntimeSessions(h, 1, null)
+            assertNoRuntimeSessions(h)
         } finally { h.scanner.stop() }
     }
 
@@ -209,7 +229,7 @@ class BleNameDetectionDeviceTest {
             current.result(result(null, firstName, h.time, -65))
             assertEquals(1, h.samples.size)
             assertTrue(h.failures.isEmpty())
-            assertNoRuntimeSessions(h, 1, 1)
+            assertNoRuntimeSessions(h)
         } finally { h.transport.deferStop = false; h.scanner.stop() }
     }
 
@@ -328,7 +348,7 @@ class BleNameDetectionDeviceTest {
                 assertTrue(h.samples.isEmpty())
                 requireNotNull(h.transport.active).result(result(null, secondName, h.time, -55))
                 assertEquals(1, h.samples.size)
-                assertNoRuntimeSessions(h, 1, 1)
+                assertNoRuntimeSessions(h)
             } finally { h.scanner.stop() }
         }
     }
@@ -429,11 +449,6 @@ class BleNameDetectionDeviceTest {
             evidence = { evidence += it; evidenceAction(it) },
         )
         fun start(name: String?) = scanner.start(name)
-        fun finishAttempt() {
-            policy.currentAttempt?.let { attempt ->
-                policy.finished(attempt, BleProbeState(status = BleProbeStatus.COMPLETE, localClosed = true), true)
-            }
-        }
     }
 
     private class Sample(val received: Long, val rssi: Int, val first: Boolean,
@@ -476,11 +491,13 @@ class BleNameDetectionDeviceTest {
     }
 
     @Suppress("DEPRECATION")
-    private fun result(address: String?, name: String?, at: Long, rssi: Int): ScanResult {
+    private fun result(address: String?, name: String?, at: Long, rssi: Int, connectable: Boolean = true): ScanResult {
         val device = address?.let {
             requireNotNull(context.getSystemService(BluetoothManager::class.java).adapter).getRemoteDevice(it)
         }
-        val template = ScanResult(device, null, rssi, at * 1_000_000L)
+        val template = ScanResult(device, if (connectable) 0x11 else 0x10, BluetoothDevice.PHY_LE_1M,
+            ScanResult.PHY_UNUSED, ScanResult.SID_NOT_PRESENT, ScanResult.TX_POWER_NOT_PRESENT,
+            rssi, ScanResult.PERIODIC_INTERVAL_NOT_PRESENT, null, at * 1_000_000L)
         val payload = name?.toByteArray(Charsets.US_ASCII)
         val record = if (payload == null) byteArrayOf(2, 1, 6, 0)
             else byteArrayOf((payload.size + 1).toByte(), 9) + payload + byteArrayOf(0)

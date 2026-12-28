@@ -1,6 +1,7 @@
 package com.heytesla.app.ui
 
 import com.heytesla.app.DiagnosticState
+import com.heytesla.app.speech.product.ProductVoiceGuardReason
 import com.heytesla.app.speech.product.ProductVoiceStage
 import com.heytesla.app.speech.product.ProductVoiceState
 import com.heytesla.app.speech.product.ProductVoiceSession
@@ -83,6 +84,8 @@ internal fun vehicleServicePresentation(state: DiagnosticState): VehicleServiceP
     if (state.bleFieldTrialStopping) return status(VehicleServiceStatus.STOPPING, "서비스 중지 중 · 연결·오디오 종료 확인 중")
     if (!state.bleDetectionEnabled) return status(VehicleServiceStatus.OFF, "서비스 OFF · 차량 감지·음성 대기 사용 안 함")
     if (voice.stage == ProductVoiceStage.STOPPING) return status(VehicleServiceStatus.STOPPING, "음성 중지 중 · 오디오 해제 확인 중")
+    if (state.bleFieldScanFailure == 2) return status(VehicleServiceStatus.FAILED,
+        "Bluetooth 스캔 등록 한도 초과 · 다른 앱 종료 또는 Bluetooth 재시작 필요")
     if (state.bleFieldScanFailure != null) return status(VehicleServiceStatus.FAILED, "서비스 오류 · 차량 감지 스캔 실패")
     if (state.bleFieldTrialStarting || state.observationStartPending) return status(VehicleServiceStatus.STARTING, "서비스 시작 중 · 실행 확인 전")
     if (!state.bleFieldTrialActive || !state.observationServiceRunning) return status(
@@ -99,6 +102,10 @@ internal fun vehicleServicePresentation(state: DiagnosticState): VehicleServiceP
             "PRODUCT_VOICE_MODEL_LOAD_FAILED" -> "앱 내 음성 모델 로드 실패 · 음성 명령 중지"
             "PRODUCT_VOICE_DECODE_FAILED" -> "로컬 음성 인식 실패 · 음성 명령 중지"
             "PRODUCT_VOICE_UTTERANCE_TRUNCATED" -> "발화 길이 초과 · 음성 명령 중지"
+            ProductVoiceGuardReason.INTERNAL_GAP.code, ProductVoiceGuardReason.TRAILING_RELATIVE_LEVEL.code,
+            ProductVoiceGuardReason.TRAILING_ABSOLUTE_LEVEL.code, ProductVoiceGuardReason.SECONDARY_MULTIPLE_REGIONS.code ->
+                "추가 발화 가능성 · 음성 명령 중지"
+            ProductVoiceGuardReason.SECONDARY_NO_SPEECH.code, ProductVoiceGuardReason.TAIL_OBSERVATION_INCOMPLETE.code,
             "PRODUCT_VOICE_UTTERANCE_INCOMPLETE", "PRODUCT_VOICE_PCM_INCOMPLETE" ->
                 "음성 입력 불완전 · 음성 명령 중지"
             "AUDIO_READ_FAILED", "AUDIO_CAPTURE_FAILED", "PRODUCT_VOICE_FAILED",

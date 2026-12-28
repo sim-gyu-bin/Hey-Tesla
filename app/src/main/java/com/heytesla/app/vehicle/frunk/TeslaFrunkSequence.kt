@@ -49,6 +49,8 @@ internal class TeslaFrunkSequence(
         return checkNotNull(conversation).start(false)
     }
 
+    fun isForeignFrame(payload: ByteArray): Boolean = conversation?.isForeignFrame(payload) == true
+
     fun receive(payload: ByteArray, receivedAt: Long): TeslaBleStep {
         if (stage == Stage.NEW || stage == Stage.TERMINAL || stage == Stage.CLOSED) {
             return TeslaBleStep.Failed("FRUNK_SEQUENCE_INACTIVE")

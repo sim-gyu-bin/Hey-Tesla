@@ -2,12 +2,12 @@ package com.heytesla.app.logging
 
 import com.heytesla.app.speech.product.ProductVoiceDiagnostic
 
-/** 제품 음성 수치만 투영한다. 정리 미확인을 정상 결과로 기록하지 않는다. */
+/** 제품 음성 수치와 고정 거절 코드만 투영한다. 정리 미확인을 정상 결과로 기록하지 않는다. */
 internal object ProductVoiceDiagnosticJson {
     const val EVENT = "PRODUCT_VOICE_DIAGNOSTIC"
     private val outcomes = setOf("PREPARED", "EMPTY", "GRAMMAR_NO_MATCH", "TRUNCATED", "ACCEPTED", "FAILURE", "SEALED", "CLOSED")
 
-    fun appendTo(out: StringBuilder, diagnostic: ProductVoiceDiagnostic) = with(out) {
+    fun appendTo(out: StringBuilder, diagnostic: ProductVoiceDiagnostic, includeGuardReason: Boolean = true) = with(out) {
         val captureOutcome = diagnostic.outcome != "PREPARED" && diagnostic.outcome != "CLOSED"
         val utterance = diagnostic.utteranceBytes?.takeIf { captureOutcome && it in 0..320_000 && it % 2 == 0 }
         val audioClean = diagnostic.microphoneReleased == true && diagnostic.streamCleanupConfirmed == true
@@ -32,6 +32,9 @@ internal object ProductVoiceDiagnosticJson {
         append(",\"microphoneReleased\":").append(diagnostic.microphoneReleased)
         append(",\"streamCleanupConfirmed\":").append(diagnostic.streamCleanupConfirmed)
         append(",\"recognizerCleanupConfirmed\":").append(diagnostic.recognizerCleanupConfirmed)
+        if (includeGuardReason) diagnostic.recordableGuardReason?.let {
+            append(",\"guardReason\":").append(FieldJson.quote(it.code))
+        }
         append('}')
         Unit
     }

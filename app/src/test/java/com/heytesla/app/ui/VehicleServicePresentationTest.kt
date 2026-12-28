@@ -1,6 +1,7 @@
 package com.heytesla.app.ui
 
 import com.heytesla.app.DiagnosticState
+import com.heytesla.app.speech.product.ProductVoiceGuardReason
 import com.heytesla.app.speech.product.ProductVoiceStage
 import com.heytesla.app.speech.product.ProductVoiceState
 import com.heytesla.app.vehicle.connection.TeslaConnectionStage
@@ -20,6 +21,15 @@ class VehicleServicePresentationTest {
         ),
         productVoice = ProductVoiceState(stage = ProductVoiceStage.LISTENING),
     )
+
+    @Test fun registrationFailureGivesRecoveryStepsButOtherScanFailuresDoNotClaimSlotExhaustion() {
+        val failed = DiagnosticState(bleDetectionEnabled = true, bleFieldScanFailure = 2)
+        val result = vehicleServicePresentation(failed)
+        assertTrue(result.error)
+        assertEquals("Bluetooth 스캔 등록 한도 초과 · 다른 앱 종료 또는 Bluetooth 재시작 필요", result.text)
+        assertEquals("서비스 오류 · 차량 감지 스캔 실패",
+            vehicleServicePresentation(failed.copy(bleFieldScanFailure = 3)).text)
+    }
 
     @Test fun completedNoMatchOrEmptyIsVisibleOnlyInCurrentListeningNotification() {
         for ((outcome, expected) in listOf(
@@ -53,6 +63,18 @@ class VehicleServicePresentationTest {
         val current = listening().copy(productVoiceRecognitionOutcome = text)
         assertEquals(false, vehicleServiceNotificationText(current).contains(text))
         assertEquals(false, productMicrophoneNotificationText(current.productVoice, text).contains(text))
+    }
+
+    @Test fun rejectedUtteranceNeverPresentsListeningOrSuccessfulRecognition() {
+        for (reason in ProductVoiceGuardReason.entries) {
+            val stopped = listening().copy(
+                productVoice = ProductVoiceState(ProductVoiceStage.STOPPED, reason.code),
+                vehicleConnection = TeslaConnectionState(TeslaConnectionStage.STOPPED, reason = reason.code),
+            )
+            val result = vehicleServicePresentation(stopped)
+            assertEquals(VehicleServiceStatus.VOICE_FAILED, result.kind)
+            assertTrue(result.text.contains("음성 명령 중지"))
+        }
     }
 
     @Test fun truncationFailureRemainsVisibleAfterNormalMicrophoneForegroundCleanup() {

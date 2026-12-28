@@ -1,11 +1,34 @@
 package com.heytesla.app.vehicle.connection
 
 import com.heytesla.app.peer.OfficialTeslaPeer
+import com.heytesla.app.vehicle.detection.BleEvidenceSignal
+import com.heytesla.app.vehicle.detection.BleFieldTrialPolicy
 import com.heytesla.app.vehicle.protocol.TeslaBleRxAead
 import com.heytesla.app.vehicle.protocol.TeslaGear
 
 internal object TeslaQueuedIngressPeerScenarios {
     val cases: List<Pair<String, () -> Unit>> = listOf(
+        "phone-key-yield-needs-new-ad-before-first-body-handshake" to {
+            VehiclePeerHarness().use { h ->
+                val policy = BleFieldTrialPolicy({ h.clock.elapsed })
+                policy.scanAvailabilityChanged(true)
+                fun advertise() {
+                    if (policy.signal(BleEvidenceSignal.FILTERED_SCAN, h.clock.elapsed).startAttempt != null) h.start()
+                }
+                advertise()
+                h.advance(3_999)
+                advertise()
+                h.advance(1)
+                check(policy.tick().startAttempt == null && h.sdkWrites.isEmpty())
+                advertise()
+                h.advance(1)
+                advertise()
+                check(policy.attemptCount == 1L && h.requests.single().kind == OfficialTeslaPeer.RequestKind.BODY)
+                h.finishBodyPreflight()
+                h.replyDrive()
+                check(h.parkStates.single().second == null)
+            }
+        },
         "queued-drive-response-keeps-ingress-time-until-write-completion" to {
             VehiclePeerHarness().use { h ->
                 h.start()

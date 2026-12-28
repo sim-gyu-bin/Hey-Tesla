@@ -123,6 +123,30 @@ class ProductVoiceTranscriptStoreTest {
             ProductVoiceTranscriptReadResult(listOf(base), "READ_FAILED").toString())
     }
 
+    @Test fun storesGuardReasonOnlyForMatchingUndecodedFailureWithoutText() {
+        val root = File(directory(), "transcripts")
+        val store = ProductVoiceTranscriptStore(root)
+        val guard = ProductVoiceGuardReason.TRAILING_ABSOLUTE_LEVEL
+        val failure = record().copy(text = null, reason = guard.code,
+            diagnostic = ProductVoiceDiagnostic("FAILURE", utteranceBytes = 640,
+                microphoneReleased = true, streamCleanupConfirmed = true, guardReason = guard))
+        for (invalid in listOf(
+            failure.copy(text = "이전 합성 문장"),
+            failure.copy(reason = ProductVoiceGuardReason.TRAILING_RELATIVE_LEVEL.code),
+            failure.copy(reason = "PRODUCT_VOICE_GUARD_PRIVATE_PCM"),
+            failure.copy(diagnostic = failure.diagnostic.copy(decodeMs = 1)),
+            failure.copy(diagnostic = failure.diagnostic.copy(microphoneReleased = false)),
+        )) {
+            assertEquals(ProductVoiceTranscriptWriteResult.INVALID_RECORD, store.append(invalid))
+        }
+        assertFalse(root.exists())
+        assertEquals(ProductVoiceTranscriptWriteResult.SAVED, store.append(failure))
+        val saved = root.listFiles()!!.single().readText()
+        assertTrue(saved.contains("\"text\":null"))
+        assertTrue(saved.contains("\"reason\":\"PRODUCT_VOICE_GUARD_TRAILING_ABSOLUTE_LEVEL\""))
+        assertFalse(saved.contains("\"guardReason\":"))
+    }
+
     @Test
     fun rejectsTextInFailureAndFreeFormReasonWithoutWritingOrEchoingThem() {
         val root = File(directory(), "transcripts")

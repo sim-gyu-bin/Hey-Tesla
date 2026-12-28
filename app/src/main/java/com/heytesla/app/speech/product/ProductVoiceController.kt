@@ -160,7 +160,7 @@ internal class ProductVoiceController(
                     // 마이크 해제 후에만 보조 VAD를 실행한다. 거절된 PCM은 stream에 넣지 않는다.
                     if (!withContext(Dispatchers.Default) { utterance.verify() }) {
                         terminalStage = ProductVoiceStage.FAILED
-                        session.stop("PRODUCT_VOICE_UTTERANCE_INCOMPLETE")
+                        session.stop(utterance.guardReason?.code ?: "PRODUCT_VOICE_UTTERANCE_INCOMPLETE")
                         break
                     }
                     if (checkAllowed() != null) break
@@ -207,7 +207,7 @@ internal class ProductVoiceController(
                         terminalStage == ProductVoiceStage.FAILED -> "FAILURE"
                         else -> "SEALED"
                     }
-                    // clear 전에 수치만 snapshot하고 PCM을 먼저 지운 뒤 Main callback에 넘긴다.
+                    // clear 전에 수치·고정 사유만 snapshot하고 PCM을 먼저 지운 뒤 Main callback에 넘긴다.
                     val observation = ProductVoiceDiagnostic(outcome,
                         utteranceBytes = utterance.bytes, voicedBytes = utterance.voicedBytes,
                         silenceBytesAtEnd = utterance.silenceBytesAtEnd,
@@ -215,7 +215,8 @@ internal class ProductVoiceController(
                         cleanupMs = decoded?.cleanupMs, modelReused = decoded?.modelReused,
                         microphoneReleased = session.microphoneReleased,
                         streamCleanupConfirmed = session.streamCleanupConfirmed,
-                        recognizerCleanupConfirmed = session.recognizerCleanupConfirmed)
+                        recognizerCleanupConfirmed = session.recognizerCleanupConfirmed,
+                        guardReason = utterance.guardReason?.takeIf { it.code == session.stopReason.get() })
                     utterance.clear()
                     if (decision == ProductVoiceSession.Decision.ACCEPTED) {
                         acceptedDiagnostic = observation

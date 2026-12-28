@@ -35,6 +35,7 @@ internal class BleFieldTrialPolicy(
     private var scanFreshUntil: Long? = null
     private var localRecentUntil: Long? = null
     private var candidateAttempted = false
+    private var candidateFirstScanAt = 0L
     private var lastScanAt = Long.MIN_VALUE
     private var attemptCancelRequested = false
     private var lastFinishedAt = Long.MIN_VALUE
@@ -50,6 +51,9 @@ internal class BleFieldTrialPolicy(
         if (running) {
             serviceScanStartedAt = now()
             if (present) scanFreshUntil = now() + serviceDepartureRemainingMs
+        } else if (present && !candidateAttempted) {
+            // 연결 전 스캔이 끊겼다면 다음 세대의 광고로 양보 시간을 이어받지 않는다.
+            expire()
         } else if (present) {
             serviceDepartureRemainingMs = ((scanFreshUntil ?: now()) - now())
                 .coerceIn(0L, READ_START_FRESH_MS)
@@ -97,13 +101,13 @@ internal class BleFieldTrialPolicy(
         ) return
         acceptedAdvertisementCount++
         candidateAdvertisementCount = if (present) candidateAdvertisementCount + 1 else 1
-        if (candidateAttempted && waitingForDeparture) suppressedReadCount++
+        if (waitingForDeparture) suppressedReadCount++
         lastAcceptedReceivedElapsedMs = received
         lastAcceptedDeliveredElapsedMs = delivered
     }
 
     val waitingForDeparture: Boolean
-        get() = accepting && present && currentAttempt == null
+        get() = accepting && present && candidateAttempted && currentAttempt == null
 
     /** 현재 광고 만료와 최초 연결 예산만 예약한다. timer 자체는 후보를 만들지 않는다. */
     val nextWakeAt: Long?
@@ -113,7 +117,7 @@ internal class BleFieldTrialPolicy(
             if (!serviceScanRunning) return next
             if (present && currentAttempt == null) {
                 val expiry = scanFreshUntil ?: 0L
-                if (expiry > now()) next = next?.let { minOf(it, expiry) } ?: expiry
+                next = expiry // 만료 직전 밀린 timer를 무효 광고가 취소하지 않도록 즉시 tick한다.
             }
             return next
         }
@@ -134,13 +138,18 @@ internal class BleFieldTrialPolicy(
             return Decision.NONE
         }
         if (receivedElapsedMs < 0 || receivedElapsedMs <= lastScanAt || receivedElapsedMs <= lastFinishedAt ||
-            timestamp - receivedElapsedMs > READ_START_FRESH_MS || !serviceScanRunning ||
+            timestamp - receivedElapsedMs >= READ_START_FRESH_MS || !serviceScanRunning ||
             receivedElapsedMs < serviceScanStartedAt
         ) {
             emit(BleEvidenceKind.SIGNAL_SHADOWED, signal, BleEvidenceGate.STALE, receivedElapsedMs)
             return Decision.NONE
         }
         lastScanAt = receivedElapsedMs
+        // 아직 시도하지 않은 후보는 만료 timer가 늦더라도 과거 batch로 되살리지 않는다.
+        if (present && !candidateAttempted && timestamp >= checkNotNull(scanFreshUntil)) expire()
+        if (!present && !candidateAttempted && serviceExpiredAt?.let { receivedElapsedMs < it } == true) {
+            return Decision.NONE
+        }
         // 배치 전달 지연은 이탈이 아니다. 기한 전 수신 광고는 만료 직후에도 같은 후보다.
         if (!present && candidateAttempted && serviceExpiredAt?.let { receivedElapsedMs < it } == true) {
             present = true
@@ -152,13 +161,19 @@ internal class BleFieldTrialPolicy(
         serviceDepartureRemainingMs = READ_START_FRESH_MS
         if (!present) candidateAdvertisementCount = 0
         observeAdvertisement(receivedElapsedMs, timestamp)
-        if (present) return Decision.NONE
+        if (present) {
+            // 타이머나 전달 시각이 아니라 새 광고 자체의 수신 시각으로만 진입한다.
+            return if (!candidateAttempted && receivedElapsedMs - candidateFirstScanAt >= PHONE_KEY_YIELD_MS) {
+                begin()
+            } else Decision.NONE
+        }
         present = true
+        candidateFirstScanAt = receivedElapsedMs
         serviceExpiredAt = null
         candidateCount++
         candidateAttempted = false
         emit(BleEvidenceKind.CANDIDATE_SIGNAL, signal, received = receivedElapsedMs)
-        return if (accepting && currentAttempt == null) begin() else Decision.NONE
+        return Decision.NONE
     }
 
     fun tick(): Decision {
@@ -233,6 +248,7 @@ internal class BleFieldTrialPolicy(
 
     companion object {
         const val LOCAL_GATT_RECENT_MS = 15_000L
+        private const val PHONE_KEY_YIELD_MS = 4_000L
         const val READ_START_FRESH_MS = 10_000L
         const val SERVICE_INITIAL_BUDGET_MS = 180_000L
     }

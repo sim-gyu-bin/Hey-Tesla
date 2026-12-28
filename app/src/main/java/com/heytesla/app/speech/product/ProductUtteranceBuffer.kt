@@ -28,6 +28,8 @@ internal class ProductUtteranceBuffer(private val vad: ProductVad) {
         private set
     var status = Status.WAITING
         private set
+    var guardReason: ProductVoiceGuardReason? = null
+        private set
 
     fun checkTime(now: Long): Status {
         if (status != Status.WAITING && status != Status.CAPTURING) return status
@@ -103,10 +105,16 @@ internal class ProductUtteranceBuffer(private val vad: ProductVad) {
 
     /** 실제 입력 부족(EOF 포함)은 거절한다. 앱에서는 AudioRecord 해제 확인 후에만 호출한다. */
     fun verify(): Boolean {
-        if (status == Status.OBSERVED && requireNotNull(guard).allows(requireNotNull(pcm), vad, window)) {
-            status = Status.COMPLETE
-        } else if (status == Status.OBSERVED || status == Status.WAITING || status == Status.CAPTURING) {
-            discard(Status.REJECTED)
+        when (status) {
+            Status.OBSERVED -> {
+                guardReason = requireNotNull(guard).rejection(requireNotNull(pcm), vad, window)
+                if (guardReason == null) status = Status.COMPLETE else discard(Status.REJECTED)
+            }
+            Status.WAITING, Status.CAPTURING -> {
+                if (guard != null) guardReason = ProductVoiceGuardReason.TAIL_OBSERVATION_INCOMPLETE
+                discard(Status.REJECTED)
+            }
+            else -> Unit
         }
         return status == Status.COMPLETE && pcm != null
     }

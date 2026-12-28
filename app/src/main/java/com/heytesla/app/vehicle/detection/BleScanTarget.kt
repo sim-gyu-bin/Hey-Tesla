@@ -14,13 +14,14 @@ internal class BleScanTarget private constructor(
     /** 순서가 뒤섞인 batch에서도 타깃과 일치하는 최신 표본 하나만 반환한다. */
     inline fun <T : Any> latestMatching(
         results: Iterable<T>,
+        isConnectable: (T) -> Boolean,
         advertisedName: (T) -> String?,
         timestamp: (T) -> Long,
     ): T? {
         var latest: T? = null
         var latestAt = Long.MIN_VALUE
         for (result in results) {
-            if (!matches(advertisedName(result))) continue
+            if (!isConnectable(result) || !matches(advertisedName(result))) continue
             val at = timestamp(result)
             if (latest == null || at > latestAt) {
                 latest = result

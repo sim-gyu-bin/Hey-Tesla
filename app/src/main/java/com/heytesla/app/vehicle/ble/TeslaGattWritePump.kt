@@ -172,6 +172,6 @@ internal class TeslaGattWritePump(
 
     private companion object {
         const val BUSY_STATUS = 201
-        val BUSY_RETRY_DELAYS_MS = longArrayOf(100L, 200L, 350L, 500L)
+        val BUSY_RETRY_DELAYS_MS = longArrayOf(100L, 250L)
     }
 }

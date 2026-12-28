@@ -527,7 +527,7 @@ internal class TeslaBleKeyProbe(
                 bluetooth?.adapter?.getRemoteDevice(address.toByteArray())
                     ?: run { stop(op, TeslaKeyStage.FAILED, "BLUETOOTH_UNAVAILABLE"); return }
             }
-            op.session.stage(TeslaKeyStage.CONNECTING, CONNECT_MS)
+            op.session.connecting()
             if (!allowed(op)) return
             val owner = NativeTransport(op)
             op.gatt = owner
@@ -996,7 +996,6 @@ internal class TeslaBleKeyProbe(
     private companion object {
         const val TOTAL_MS = 180_000L
         const val PREPARE_MS = 15_000L
-        const val CONNECT_MS = 20_000L
         const val DISCOVER_MS = 10_000L
         const val MTU_MS = 5_000L
         const val SUBSCRIBE_MS = 10_000L

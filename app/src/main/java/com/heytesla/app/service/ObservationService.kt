@@ -352,6 +352,7 @@ class ObservationService : Service() {
                     !runtime.state.value.bleFieldTrialStopping
                 ) {
                     val advertisementsBefore = policy.acceptedAdvertisementCount
+                    val wasPresent = policy.present
                     val candidatesBefore = policy.candidateCount
                     val decision = policy.signal(BleEvidenceSignal.FILTERED_SCAN, received)
                     if (policy.acceptedAdvertisementCount != advertisementsBefore) candidateDiagnosticsPublisher?.markDirty()
@@ -373,7 +374,9 @@ class ObservationService : Service() {
                             interactive = getSystemService(PowerManager::class.java)?.isInteractive,
                             deviceLocked = getSystemService(KeyguardManager::class.java)?.isDeviceLocked))
                     }
-                    if (decision !== BleFieldTrialPolicy.Decision.NONE || candidatesBefore != policy.candidateCount) {
+                    if (decision !== BleFieldTrialPolicy.Decision.NONE || wasPresent != policy.present ||
+                        candidatesBefore != policy.candidateCount
+                    ) {
                         applyDecision(decision)
                     } else schedulePolicy()
                 }

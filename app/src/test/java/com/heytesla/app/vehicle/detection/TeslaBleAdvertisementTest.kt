@@ -39,10 +39,13 @@ class TeslaBleAdvertisementTest {
         val samples = listOf(Sample("AA:BB:CC:DD:EE:01", name, 10),
             Sample("AA:BB:CC:DD:EE:01", "unrelated", 50), latestMatch,
             Sample("AA:BB:CC:DD:EE:03", name, 20), Sample("AA:BB:CC:DD:EE:01", null, 40))
-        assertSame(latestMatch, target.latestMatching(samples, { it.name }, { it.at }))
-        assertNull(target.latestMatching(samples.filter { it.name != name }, { it.name }, { it.at }))
+        val unavailable = Sample(null, name, 60, connectable = false)
+        fun select(batch: List<Sample>) = target.latestMatching(batch, { it.connectable }, { it.name }, { it.at })
+        assertSame(latestMatch, select(samples + unavailable))
+        assertNull(select(listOf(unavailable)))
+        assertNull(select(samples.filter { it.name != name }))
         target.clear()
-        assertNull(target.latestMatching(samples, { it.name }, { it.at }))
+        assertNull(select(samples))
     }
 
     @Test fun handoffRequiresTheSameTokenAndOwnedAssociationAndIsOneShot() {
@@ -80,5 +83,5 @@ class TeslaBleAdvertisementTest {
     }
 
 
-    private class Sample(val address: String?, val name: String?, val at: Long)
+    private class Sample(val address: String?, val name: String?, val at: Long, val connectable: Boolean = true)
 }

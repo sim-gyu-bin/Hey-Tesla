@@ -1,6 +1,7 @@
 package com.heytesla.app.speech.product
 
 import com.heytesla.app.speech.product.ProductUtteranceBuffer.Status
+import com.heytesla.app.speech.product.ProductVoiceGuardReason.*
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -78,6 +79,7 @@ class ProductUtteranceBufferTest {
         assertEquals(Status.OBSERVED, buffer.append(data, 2, 3001, data.size - 2))
         assertFalse(buffer.verifiedBy(vad))
         assertTrue(buffer.verify())
+        assertNull(buffer.guardReason)
         assertTrue(buffer.verifiedBy(vad))
         assertFalse(buffer.verifiedBy(Detector()))
         assertEquals(61, vad.secondaryWindows) // 1960ms, 마지막 미완성 창 제외
@@ -94,8 +96,7 @@ class ProductUtteranceBufferTest {
         for (data in listOf(normal, late)) {
             val buffer = feed(data, size = data.size - 2)
             assertEquals(Status.CAPTURING, buffer.status)
-            assertFalse(buffer.verify())
-            assertNull(buffer.pcm)
+            assertRejected(buffer, TAIL_OBSERVATION_INCOMPLETE)
             assertEquals(Status.REJECTED, buffer.append(data, 2, 3000))
             assertTrue(feed(data).verify())
         }
@@ -105,26 +106,39 @@ class ProductUtteranceBufferTest {
         fun gap(ms: Int) = feed(ByteArray(2112 * 32).tone(100, 400, 600)
             .tone(480, 500, 700).tone(400 + ms, 920, 600))
         assertTrue(gap(220).verify())
-        assertFalse(gap(240).verify())
-        assertFalse(gap(260).verify())
+        assertRejected(gap(240), INTERNAL_GAP)
+        assertRejected(gap(260), INTERNAL_GAP)
     }
 
     @Test fun relativeLevelAndAbsolutePostEndpointChecksAreIndependent() {
         assertTrue(feed(command().tone(1660, 1720, 749)).verify())
-        assertFalse(feed(command().tone(1660, 1720, 750)).verify())
+        assertRejected(feed(command().tone(1660, 1720, 750)), TRAILING_RELATIVE_LEVEL)
         assertTrue(feed(command().tone(1660, 1680, 999)).verify())
-        assertFalse(feed(command().tone(1660, 1680, 1000)).verify())
-        assertFalse(feed(command().tone(100, 960, 400).tone(2000, 2060, 200)).verify())
+        assertRejected(feed(command().tone(1660, 1680, 1000)), TRAILING_ABSOLUTE_LEVEL)
+        assertRejected(feed(command().tone(100, 960, 400).tone(2000, 2060, 200)), TRAILING_RELATIVE_LEVEL)
         assertTrue(feed(command().tone(100, 960, 400).tone(2000, 2060, 199)).verify())
     }
 
     @Test fun shortSilenceDetectorRequiresExactlyOneIndependentSpeechRegion() {
-        for (detector in listOf(Detector { false }, Detector { it in 4..10 || it in 23..30 })) {
-            val buffer = feed(command(), detector)
-            val saved = requireNotNull(buffer.pcm)
+        assertRejected(feed(command(), Detector { false }), SECONDARY_NO_SPEECH)
+        assertRejected(feed(command(), Detector { it in 4..10 || it in 23..30 }), SECONDARY_MULTIPLE_REGIONS)
+    }
+
+    private fun assertRejected(buffer: ProductUtteranceBuffer, reason: ProductVoiceGuardReason) {
+        val saved = requireNotNull(buffer.pcm)
+        assertFalse(buffer.verify())
+        assertEquals(Status.REJECTED, buffer.status)
+        assertEquals(reason, buffer.guardReason)
+        assertTrue(saved.all { it == 0.toByte() })
+        assertNull(buffer.pcm)
+    }
+
+    @Test fun missingPrimaryEndpointDoesNotClaimTailObservation() {
+        for (size in listOf(0, 1000 * 32)) {
+            val buffer = feed(command(), size = size)
             assertFalse(buffer.verify())
             assertEquals(Status.REJECTED, buffer.status)
-            assertTrue(saved.all { it == 0.toByte() })
+            assertNull(buffer.guardReason)
             assertNull(buffer.pcm)
         }
     }
@@ -155,6 +169,7 @@ class ProductUtteranceBufferTest {
         assertEquals(Status.TRUNCATED, pending.append(data, 2, 10_000))
         assertTrue(previouslyCaptured.all { it == 0.toByte() })
         assertFalse(pending.verify())
+        assertNull(pending.guardReason)
         assertNull(pending.pcm)
     }
 

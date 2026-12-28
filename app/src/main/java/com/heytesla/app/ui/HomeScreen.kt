@@ -114,7 +114,7 @@ internal fun HomeScreen(
                     color = if (hasServiceError) Coral else PrimaryText,
                     modifier = Modifier.semantics {
                         liveRegion = LiveRegionMode.Polite
-                        if (hasServiceError) error(status)
+                        if (hasServiceError) error(if (cleanupFailed || audioCleanupFailed) status else presentation.text)
                     })
                 if (!cleanupFailed && !audioCleanupFailed) presentation.description?.let {
                     Text(it, style = MaterialTheme.typography.bodyMedium, color = SecondaryText, textAlign = TextAlign.Center)

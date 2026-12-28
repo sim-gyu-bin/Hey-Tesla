@@ -216,7 +216,12 @@ class ProductVoiceTranscriptStore(
             "FAILURE", "SEALED" -> record.text == null && record.reason != null
             else -> false
         }
-        return completed &&
+        val guardReasonMatches = if (diagnostic.guardReason == null) {
+            !ProductVoiceGuardReason.hasPrefix(record.reason)
+        } else {
+            diagnostic.recordableGuardReason?.let { it.code == record.reason } == true
+        }
+        return completed && guardReasonMatches &&
             (record.text == null || (record.text.length <= MAX_TEXT_CHARS && wellFormed(record.text))) &&
             (record.reason == null || FIXED_REASON.matches(record.reason)) &&
             record.processId.isNotBlank() && record.processId.length <= MAX_METADATA_CHARS && wellFormed(record.processId) &&
@@ -246,7 +251,7 @@ class ProductVoiceTranscriptStore(
         append(",\"appVersion\":").append(FieldJson.quote(record.appVersion))
         append(",\"text\":").append(record.text?.let(FieldJson::quote) ?: "null")
         append(",\"diagnostic\":")
-        ProductVoiceDiagnosticJson.appendTo(this, record.diagnostic)
+        ProductVoiceDiagnosticJson.appendTo(this, record.diagnostic, includeGuardReason = false)
         append(",\"reason\":").append(record.reason?.let(FieldJson::quote) ?: "null")
         append("}\n")
     }
@@ -337,9 +342,12 @@ class ProductVoiceTranscriptStore(
         if (schema !in 1L..2L || seen and 0x3ff != 0x3ff ||
             (schema == 2L && seen and 0x400 == 0) ||
             (schema == 1L && (seen and 0x400 != 0 || text == null))) invalidRecord()
+        val observation = diagnostic ?: invalidRecord()
+        val guardReason = ProductVoiceGuardReason.fromCode(reason)
         val result = ProductVoiceTranscriptRecord(
             processId ?: invalidRecord(), trialId, voiceLeaseId, utterance, wallTimeMs,
-            elapsedRealtimeMs, appVersion ?: invalidRecord(), text, diagnostic ?: invalidRecord(), reason,
+            elapsedRealtimeMs, appVersion ?: invalidRecord(), text,
+            if (guardReason == null) observation else observation.copy(guardReason = guardReason), reason,
         )
         if (!validRecord(result)) invalidRecord()
         return result

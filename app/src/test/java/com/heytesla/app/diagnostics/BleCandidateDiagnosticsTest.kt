@@ -20,9 +20,9 @@ class BleCandidateDiagnosticsTest {
         assertNull(empty.lastAcceptedReceivedElapsedMs)
         assertEquals(0L, empty.acceptedAdvertisementCount)
 
-        val first = checkNotNull(policy.signal(BleEvidenceSignal.FILTERED_SCAN, 900).startAttempt)
-        time = 1_500
-        assertNull(policy.signal(BleEvidenceSignal.FILTERED_SCAN, 1_200).startAttempt)
+        assertNull(policy.signal(BleEvidenceSignal.FILTERED_SCAN, 900).startAttempt)
+        time = 5_000
+        val first = checkNotNull(policy.signal(BleEvidenceSignal.FILTERED_SCAN, 4_900).startAttempt)
         val reading = policy.diagnostics(false)
         assertTrue(reading.readInFlight)
         assertFalse(reading.waitingForDeparture)
@@ -31,51 +31,55 @@ class BleCandidateDiagnosticsTest {
         assertEquals(0L, reading.suppressedReadCount)
         assertNull(reading.expiresElapsedMs) // active GATT의 스캔 중단은 부재가 아니다.
 
-        time = 2_000
+        time = 6_000
         policy.finished(first, BleProbeState(status = BleProbeStatus.COMPLETE, localClosed = true), true)
-        time = 2_300
-        assertNull(policy.signal(BleEvidenceSignal.FILTERED_SCAN, 2_100).startAttempt)
+        time = 6_300
+        assertNull(policy.signal(BleEvidenceSignal.FILTERED_SCAN, 6_100).startAttempt)
         val waiting = policy.diagnostics(true)
         assertFalse(waiting.readInFlight)
         assertTrue(waiting.waitingForDeparture)
         assertEquals(1L, waiting.candidate)
         assertEquals(3L, waiting.candidateAdvertisementCount)
         assertEquals(1L, waiting.suppressedReadCount)
-        assertEquals(2_100L, waiting.lastAcceptedReceivedElapsedMs)
-        assertEquals(2_300L, waiting.lastAcceptedDeliveredElapsedMs)
-        assertEquals(12_100L, waiting.expiresElapsedMs)
-        time = 3_000
+        assertEquals(6_100L, waiting.lastAcceptedReceivedElapsedMs)
+        assertEquals(6_300L, waiting.lastAcceptedDeliveredElapsedMs)
+        assertEquals(16_100L, waiting.expiresElapsedMs)
+        time = 7_000
         policy.signal(BleEvidenceSignal.CDM_BLE_APPEARED, time)
         policy.signal(BleEvidenceSignal.BT_CONNECTED, time)
-        assertEquals(12_100L, policy.diagnostics(true).expiresElapsedMs)
+        assertEquals(16_100L, policy.diagnostics(true).expiresElapsedMs)
         assertEquals(3L, policy.diagnostics(true).acceptedAdvertisementCount)
 
-        time = 17_600 // 실제 expiry timer가 5500ms 늦게 실행된다.
+        time = 21_600 // 실제 expiry timer가 5500ms 늦게 실행된다.
         val beforeTick = policy.diagnostics(true)
         assertTrue(beforeTick.candidatePresent)
-        assertEquals(12_100L, beforeTick.expiresElapsedMs)
+        assertEquals(16_100L, beforeTick.expiresElapsedMs)
         assertNull(beforeTick.lastExpiredElapsedMs)
         assertEquals(1L, policy.attemptCount)
         assertNull(policy.tick().startAttempt)
         val expired = policy.diagnostics(true)
         assertFalse(expired.candidatePresent)
         assertNull(expired.expiresElapsedMs)
-        assertEquals(17_600L, expired.lastExpiredElapsedMs)
+        assertEquals(21_600L, expired.lastExpiredElapsedMs)
         assertEquals(5_500L, expired.lastExpiryDelayMs)
 
-        assertEquals(2L, policy.signal(BleEvidenceSignal.FILTERED_SCAN, time).startAttempt)
+        assertNull(policy.signal(BleEvidenceSignal.FILTERED_SCAN, time).startAttempt)
         val second = policy.diagnostics(true)
         assertEquals(2L, second.candidate)
         assertEquals(4L, second.acceptedAdvertisementCount)
         assertEquals(1L, second.candidateAdvertisementCount)
         assertEquals(1L, second.suppressedReadCount)
-        assertNull(second.expiresElapsedMs)
+        assertEquals(31_600L, second.expiresElapsedMs)
+        assertFalse(second.waitingForDeparture)
         assertEquals(5_500L, second.lastExpiryDelayMs)
+        time += 4_000
+        assertEquals(2L, policy.signal(BleEvidenceSignal.FILTERED_SCAN, time).startAttempt)
     }
 
     @Test fun duplicateReorderedFutureNegativeAndOverTenSecondAdsCannotChangeReadDiagnosticsOrExpiry() {
-        var time = 20_000L
+        var time = 16_000L
         val policy = BleFieldTrialPolicy({ time }).apply { scanAvailabilityChanged(true) }
+        assertNull(policy.signal(BleEvidenceSignal.FILTERED_SCAN, time).startAttempt)
         // 스캔이 실제 시작된 이후 수신된 광고만 현재 서비스 입장에 사용할 수 있다.
         time = 21_000
         val attempt = checkNotNull(policy.signal(BleEvidenceSignal.FILTERED_SCAN, 20_000).startAttempt)
@@ -90,7 +94,7 @@ class BleCandidateDiagnosticsTest {
         time = 29_999
         assertNull(policy.signal(BleEvidenceSignal.FILTERED_SCAN, 21_001).startAttempt)
         val boundary = policy.diagnostics(true)
-        assertEquals(2L, boundary.acceptedAdvertisementCount)
+        assertEquals(3L, boundary.acceptedAdvertisementCount)
         assertEquals(1L, boundary.suppressedReadCount)
         assertEquals(21_001L, boundary.lastAcceptedReceivedElapsedMs)
         assertEquals(29_999L, boundary.lastAcceptedDeliveredElapsedMs)
@@ -101,16 +105,18 @@ class BleCandidateDiagnosticsTest {
     @Test fun rawCanObserveLateExpiryBeforeNewCandidateWithoutTimerOrReadReplay() {
         var time = 1_000L
         val policy = BleFieldTrialPolicy({ time }).apply { scanAvailabilityChanged(true) }
+        assertNull(policy.signal(BleEvidenceSignal.FILTERED_SCAN, time).startAttempt)
+        time += 4_000
         val attempt = checkNotNull(policy.signal(BleEvidenceSignal.FILTERED_SCAN, time).startAttempt)
         policy.finished(attempt, BleProbeState(status = BleProbeStatus.COMPLETE, localClosed = true), true)
-        time = 16_000
+        time = 20_000
         assertTrue(policy.diagnostics(true).candidatePresent) // getter는 만료를 실행하지 않는다.
-        assertEquals(2L, policy.signal(BleEvidenceSignal.FILTERED_SCAN, 15_000).startAttempt)
+        assertNull(policy.signal(BleEvidenceSignal.FILTERED_SCAN, 15_000).startAttempt)
         val next = policy.diagnostics(true)
-        assertEquals(16_000L, next.lastExpiredElapsedMs)
+        assertEquals(20_000L, next.lastExpiredElapsedMs)
         assertEquals(5_000L, next.lastExpiryDelayMs)
         assertEquals(15_000L, next.lastAcceptedReceivedElapsedMs)
-        assertNull(next.expiresElapsedMs)
+        assertEquals(25_000L, next.expiresElapsedMs)
         assertEquals(1L, next.candidateAdvertisementCount)
         assertEquals(0L, next.suppressedReadCount)
     }
@@ -118,21 +124,21 @@ class BleCandidateDiagnosticsTest {
 
     @Test fun delayedAggregatePreservesLastSeenAndCannotExpireCandidateOrRestartRead() {
         val h = PublisherHarness()
-        val attempt = checkNotNull(h.policy.signal(BleEvidenceSignal.FILTERED_SCAN, h.time).startAttempt)
+        val attempt = h.beginApproach()
         h.policy.finished(attempt, BleProbeState(status = BleProbeStatus.COMPLETE, localClosed = true), true)
         h.publisher.flush()
-        h.time = 5_000
-        h.advertisement(4_800)
+        h.time = 6_000
+        h.advertisement(5_800)
         h.time = 10_000
         h.advertisement(9_900)
         h.time = 15_000
         h.advertisement(14_700)
         val tick = h.timers.single().task
-        h.time = 25_000 // dirty timer는 11000에 예약됐지만 늦게 전달된다.
+        h.time = 25_000 // dirty timer는 15000에 예약됐지만 늦게 전달된다.
         h.deliverTimer(tick)
         val aggregate = h.rows.last()
-        assertEquals(listOf(1_000L, 25_000L), h.rows.map { it.observedElapsedMs })
-        assertEquals(4L, aggregate.acceptedAdvertisementCount)
+        assertEquals(listOf(5_000L, 25_000L), h.rows.map { it.observedElapsedMs })
+        assertEquals(5L, aggregate.acceptedAdvertisementCount)
         assertEquals(3L, aggregate.suppressedReadCount)
         assertEquals(14_700L, aggregate.lastAcceptedReceivedElapsedMs)
         assertEquals(15_000L, aggregate.lastAcceptedDeliveredElapsedMs)
@@ -154,33 +160,33 @@ class BleCandidateDiagnosticsTest {
 
     @Test fun repeatedAdsHaveAtLeastTenSecondLogSpacingAndCanceledTickCannotFlushEarly() {
         val h = PublisherHarness()
-        val attempt = checkNotNull(h.policy.signal(BleEvidenceSignal.FILTERED_SCAN, h.time).startAttempt)
+        val attempt = h.beginApproach()
         h.policy.finished(attempt, BleProbeState(status = BleProbeStatus.COMPLETE, localClosed = true), true)
         h.publisher.flush()
-        h.time = 2_000
+        h.time = 6_000
         h.advertisement(h.time)
         val canceled = h.timers.single().task
-        h.time = 3_000
-        h.publisher.flush() // 강제 전이는 기존 dirty timer를 취소한다.
-        h.time = 4_000
+        h.time = 7_000
+        h.publisher.flush()
+        h.time = 8_000
         h.advertisement(h.time)
-        canceled.run() // 이미 취소된 callback이 늦게 도착하더라도 13000 이전 집계는 없다.
-        assertEquals(listOf(1_000L, 3_000L), h.rows.map { it.observedElapsedMs })
-        assertEquals(13_000L, h.timers.single().at)
-        for (time in 5_000L..12_000L step 1_000L) {
+        canceled.run()
+        assertEquals(listOf(5_000L, 7_000L), h.rows.map { it.observedElapsedMs })
+        assertEquals(17_000L, h.timers.single().at)
+        for (time in 9_000L..16_000L step 1_000L) {
             h.time = time
             h.advertisement(time)
-            assertEquals(13_000L, h.timers.single().at)
+            assertEquals(17_000L, h.timers.single().at)
         }
-        h.time = 13_000
+        h.time = 17_000
         h.deliverTimer(h.timers.single().task)
-        assertEquals(listOf(1_000L, 3_000L, 13_000L), h.rows.map { it.observedElapsedMs })
-        assertEquals(11L, h.rows.last().acceptedAdvertisementCount)
-        assertEquals(12_000L, h.rows.last().lastAcceptedReceivedElapsedMs)
-        h.time = 14_000
+        assertEquals(listOf(5_000L, 7_000L, 17_000L), h.rows.map { it.observedElapsedMs })
+        assertEquals(12L, h.rows.last().acceptedAdvertisementCount)
+        assertEquals(16_000L, h.rows.last().lastAcceptedReceivedElapsedMs)
+        h.time = 18_000
         h.advertisement(h.time)
         assertSame(canceled, h.timers.single().task)
-        assertEquals(23_000L, h.timers.single().at)
+        assertEquals(27_000L, h.timers.single().at)
     }
 
     @Test fun offCancelsAggregateAndNewGenerationRejectsOldTicksAndForcedFlushes() {
@@ -216,15 +222,15 @@ class BleCandidateDiagnosticsTest {
     @Test fun recordingExceptionDoesNotStopPolicyOrUnsealSameCandidateRead() {
         val h = PublisherHarness()
         h.failRecord = true
-        val attempt = checkNotNull(h.policy.signal(BleEvidenceSignal.FILTERED_SCAN, h.time).startAttempt)
+        val attempt = h.beginApproach()
         h.publisher.flush()
         assertTrue(h.policy.accepting)
         assertEquals(attempt, h.policy.currentAttempt)
         h.policy.finished(attempt, BleProbeState(status = BleProbeStatus.COMPLETE, localClosed = true), true)
         h.publisher.flush()
-        h.time = 2_000
+        h.time = 6_000
         assertNull(h.advertisement(h.time).startAttempt)
-        h.time = 11_000
+        h.time = 15_000
         h.deliverTimer(h.timers.single().task)
         assertTrue(h.policy.accepting)
         assertEquals(1L, h.policy.attemptCount)
@@ -234,9 +240,9 @@ class BleCandidateDiagnosticsTest {
         h.time = checkNotNull(h.policy.expiresElapsedMs) - 1
         val lastReceived = h.time
         assertNull(h.advertisement(h.time).startAttempt)
-        h.time = 21_000
+        h.time = 25_000
         h.deliverTimer(h.timers.single().task)
-        assertEquals(3L, h.rows.single().acceptedAdvertisementCount)
+        assertEquals(4L, h.rows.single().acceptedAdvertisementCount)
         assertEquals(2L, h.rows.single().suppressedReadCount)
         assertEquals(lastReceived, h.rows.single().lastAcceptedReceivedElapsedMs)
         assertEquals(1L, h.policy.attemptCount)
@@ -264,8 +270,8 @@ class BleCandidateDiagnosticsTest {
         assertNull(next.rows.single().lastAcceptedReceivedElapsedMs)
         assertNull(next.rows.single().lastExpiryDelayMs)
         assertEquals(0L, next.rows.single().acceptedAdvertisementCount)
-        assertEquals(1L, next.policy.signal(BleEvidenceSignal.FILTERED_SCAN, next.time).startAttempt)
-        assertEquals(1L, old.policy.attemptCount)
+        assertEquals(1L, next.beginApproach())
+        assertEquals(0L, old.policy.attemptCount)
     }
 
 
@@ -315,6 +321,12 @@ class BleCandidateDiagnosticsTest {
                 rows += value
             },
         )
+
+        fun beginApproach(): Long {
+            assertNull(policy.signal(BleEvidenceSignal.FILTERED_SCAN, time).startAttempt)
+            time += 4_000
+            return checkNotNull(policy.signal(BleEvidenceSignal.FILTERED_SCAN, time).startAttempt)
+        }
 
         fun deliverTimer(task: Runnable) {
             // Handler는 실행할 메시지를 큐에서 꺼낸 뒤 Runnable을 호출한다.

@@ -154,6 +154,74 @@ internal object TeslaConnectionSecurityPeerScenarios {
                 }
             })
         }
+        for (kind in listOf("domain", "route")) {
+            add("queued-foreign-$kind-burst-preserves-current-vcsec-hello" to {
+                VehiclePeerHarness(OfficialTeslaPeer(autoHandshake = false)).use { h ->
+                    h.autoCallbacks = false
+                    h.start()
+                    val hello = h.peer.sessionInfoResponse(h.handshakes.single().contextId, h.clock.elapsed)
+                    val other = rewrite(hello) {
+                        if (kind == "domain") {
+                            it.fromDestination = UniversalMessage.Destination.newBuilder().setDomainValue(3).build()
+                        } else {
+                            val route = it.toDestination.routingAddress.toByteArray()
+                            route[0] = (route[0].toInt() xor 1).toByte()
+                            it.toDestination = it.toDestination.toBuilder().setRoutingAddress(ByteString.copyFrom(route)).build()
+                        }
+                    }
+                    repeat(12) { index ->
+                        if (index == 5) h.inject(hello)
+                        h.inject(other, split = 1)
+                    }
+                    check(!h.session.sealed && h.session.writePump.writePending && h.requests.isEmpty())
+                    h.completeAll()
+                    check(h.requests.single().kind == OfficialTeslaPeer.RequestKind.BODY)
+                    check(h.observations.single().disposition == "SESSION_READY")
+                }
+            })
+        }
+        for (kind in listOf("no-source", "no-route", "short-route", "uuid", "current")) {
+            add("queued-$kind-keeps-eight-frame-bound" to {
+                VehiclePeerHarness(OfficialTeslaPeer(autoHandshake = false)).use { h ->
+                    h.autoCallbacks = false
+                    h.start()
+                    val hello = h.peer.sessionInfoResponse(h.handshakes.single().contextId, h.clock.elapsed)
+                    val retained = rewrite(hello) {
+                        when (kind) {
+                            "no-source" -> it.clearFromDestination()
+                            "no-route" -> it.clearToDestination()
+                            "short-route" -> it.toDestination = it.toDestination.toBuilder()
+                                .setRoutingAddress(ByteString.copyFrom(byteArrayOf(1))).build()
+                            "uuid" -> it.requestUuid = ByteString.copyFrom(ByteArray(16))
+                        }
+                    }
+                    repeat(8) { h.inject(retained) }
+                    check(!h.session.sealed && h.requests.isEmpty())
+                    h.inject(retained)
+                    check(h.stopReason == "RX_BUFFER_LIMIT" && h.requests.isEmpty())
+                }
+            })
+        }
+        add("sdk201-foreign-burst-before-write-acceptance-cannot-fill-queue-or-grant-access" to {
+            VehiclePeerHarness().use { h ->
+                h.sdkStatus = 201
+                h.start()
+                val unrelated = OfficialTeslaPeer.frame(UniversalMessage.RoutableMessage.newBuilder()
+                    .setFromDestination(UniversalMessage.Destination.newBuilder().setDomainValue(3))
+                    .setToDestination(UniversalMessage.Destination.newBuilder()
+                        .setRoutingAddress(ByteString.copyFrom(ByteArray(16))))
+                    .build().toByteArray())
+                repeat(12) { h.inject(unrelated) }
+                check(!h.session.sealed && h.session.writePump.queued && h.handshakes.isEmpty())
+                check(h.observations.isEmpty() && h.requests.isEmpty() && !h.command())
+                h.sdkStatus = 0
+                h.advance(100)
+                check(h.requests.single().kind == OfficialTeslaPeer.RequestKind.BODY)
+                h.finishBodyPreflight()
+                h.replyDrive()
+                check(h.parkStates.single().second == null)
+            }
+        })
         add("connection-coalesced-frame-cap-rejects-before-authentication" to {
             VehiclePeerHarness(OfficialTeslaPeer(autoHandshake = false)).use { h ->
                 h.start()

@@ -512,6 +512,8 @@ internal class TeslaBleKeySession(
         stageDeadlineCause = cause
     }
 
+    fun connecting() = stage(TeslaKeyStage.CONNECTING, if (serviceConnection) 8_000L else 20_000L)
+
     fun stage(next: TeslaKeyStage, limit: Long) {
         if (listener.state.stage == next) return
         setStageDeadline(minOf(deadline, now() + limit))
@@ -560,6 +562,13 @@ internal class TeslaBleKeySession(
                 while (nextFrame < frames.size) {
                     val payload = frames[nextFrame]
                     if (!allowed()) return
+                    if ((frame != null || writePump.writePending || writePump.queued) &&
+                        (frunkSequence?.isForeignFrame(payload) ?: conversation?.isForeignFrame(payload)) == true
+                    ) {
+                        payload.fill(0)
+                        nextFrame++
+                        continue
+                    }
                     if (incoming.size >= MAX_QUEUED_FRAMES || queuedBytes + payload.size > MAX_QUEUED_BYTES) {
                         stop(TeslaKeyStage.FAILED, "RX_BUFFER_LIMIT")
                         return

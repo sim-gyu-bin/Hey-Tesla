@@ -1,6 +1,7 @@
 package com.heytesla.app.logging
 
 import com.heytesla.app.diagnostics.BleTrialSummaryJson
+import com.heytesla.app.speech.product.ProductVoiceGuardReason
 
 /** schema33 제품 snapshot 전용 고정 코드. 원문·인식 후보·PCM·차량 식별자/시각은 받지 않는다. */
 internal object ProductServiceLog {
@@ -53,5 +54,5 @@ internal object ProductServiceLog {
     )
 
     fun isAllowedReason(value: String): Boolean = value in reasons || value in wakeReasons ||
-        BleTrialSummaryJson.isAllowedReason(value)
+        ProductVoiceGuardReason.fromCode(value) != null || BleTrialSummaryJson.isAllowedReason(value)
 }

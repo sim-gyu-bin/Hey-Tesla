@@ -37,7 +37,7 @@ internal class ProductSpeechGuard(pcm: ByteArray, private val endpoint: Int) {
         threshold = maxOf(200.0, p90 * 0.25)
     }
 
-    fun allows(pcm: ByteArray, vad: ProductVad, window: FloatArray): Boolean {
+    fun rejection(pcm: ByteArray, vad: ProductVad, window: FloatArray): ProductVoiceGuardReason? {
         // 상대 레벨은 첫 표본, 절대 레벨은 endpoint에 맞춰 각각 20ms씩 자른다.
         var run = 0
         var previousEnd = -1
@@ -48,12 +48,14 @@ internal class ProductSpeechGuard(pcm: ByteArray, private val endpoint: Int) {
             }
             run++
             if (run < 3) continue
-            if (start >= endpoint) return false
-            if (run == 3 && previousEnd >= 0 && start - 2 * FRAME - previousEnd >= 12 * FRAME) return false
+            if (start >= endpoint) return ProductVoiceGuardReason.TRAILING_RELATIVE_LEVEL
+            if (run == 3 && previousEnd >= 0 && start - 2 * FRAME - previousEnd >= 12 * FRAME) {
+                return ProductVoiceGuardReason.INTERNAL_GAP
+            }
             previousEnd = start + FRAME
         }
         for (start in endpoint until absoluteEnd step FRAME) {
-            if (rms(pcm, start, absoluteEnd) >= ABSOLUTE) return false
+            if (rms(pcm, start, absoluteEnd) >= ABSOLUTE) return ProductVoiceGuardReason.TRAILING_ABSOLUTE_LEVEL
         }
         // 224ms 종료 기준의 독립 Silero. 마지막 불완전 창에 가짜 무음을 덧붙이지 않는다.
         var active = false
@@ -62,12 +64,12 @@ internal class ProductSpeechGuard(pcm: ByteArray, private val endpoint: Int) {
             ProductUtteranceBuffer.readWindow(pcm, offset, window, 0, WINDOW)
             val speech = vad.secondary(window)
             if (speech && !active) {
-                if (seen) return false
+                if (seen) return ProductVoiceGuardReason.SECONDARY_MULTIPLE_REGIONS
                 seen = true
             }
             active = speech
         }
-        return seen
+        return if (seen) null else ProductVoiceGuardReason.SECONDARY_NO_SPEECH
     }
 
     private companion object {

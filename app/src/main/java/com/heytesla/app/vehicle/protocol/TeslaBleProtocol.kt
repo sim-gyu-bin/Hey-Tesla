@@ -1018,6 +1018,26 @@ internal class TeslaBleConversation(
         return if (vcsec.hasVehicleStatus()) vcsec.vehicleStatus.vehicleSleepStatusValue else null
     }
 
+    /** 쓰기 중 공유 링크의 타 경로만 제외한다. 파싱 실패·불명확한 헤더·UUID 차이는 정상 수신 경로로 넘긴다. */
+    @Synchronized
+    fun isForeignFrame(payload: ByteArray): Boolean {
+        if (!requestIdentityActive || state != State.HELLO && state != State.STATUS) return false
+        val message = try {
+            UniversalMessage.RoutableMessage.parseFrom(payload)
+        } catch (_: com.google.protobuf.InvalidProtocolBufferException) {
+            return false
+        }
+        val from = message.fromDestination
+        if (from.subDestinationCase != UniversalMessage.Destination.SubDestinationCase.DOMAIN ||
+            from.domain != UniversalMessage.Domain.DOMAIN_VEHICLE_SECURITY &&
+            from.domain != UniversalMessage.Domain.DOMAIN_INFOTAINMENT
+        ) return false
+        if (from.domain != domain) return true
+        val to = message.toDestination
+        return to.subDestinationCase == UniversalMessage.Destination.SubDestinationCase.ROUTING_ADDRESS &&
+            to.routingAddress.size() == route.size && !bytesMatch(to.routingAddress, route)
+    }
+
     private fun matchesRequest(message: UniversalMessage.RoutableMessage): Boolean {
         if (!message.hasFromDestination() ||
             message.fromDestination.subDestinationCase != UniversalMessage.Destination.SubDestinationCase.DOMAIN ||
