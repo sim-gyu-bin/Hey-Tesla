@@ -1,17 +1,5 @@
 package com.heytesla.app.ui
 
-import com.heytesla.app.BleDetectionPreference
-import com.heytesla.app.DiagnosticApp
-import com.heytesla.app.DiagnosticRuntime
-import com.heytesla.app.DiagnosticState
-import com.heytesla.app.MainActivity
-import com.heytesla.app.speech.SpeechProbeState
-import com.heytesla.app.speech.SpeechSupportProbe
-import com.heytesla.app.speech.SpeechTrialState
-import com.heytesla.app.vehicle.key.TeslaBleKeyStore
-import com.heytesla.app.vehicle.key.VehicleVinStatus
-import com.heytesla.app.vehicle.key.VehicleVinStore
-
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
 import android.os.SystemClock
@@ -23,12 +11,21 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.test.platform.app.InstrumentationRegistry
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.collect
+import com.heytesla.app.DiagnosticApp
+import com.heytesla.app.DiagnosticRuntime
+import com.heytesla.app.DiagnosticState
+import com.heytesla.app.MainActivity
+import com.heytesla.app.ServiceActivationPreference
+import com.heytesla.app.speech.SpeechProbeState
+import com.heytesla.app.speech.SpeechSupportProbe
+import com.heytesla.app.speech.SpeechTrialState
+import com.heytesla.app.vehicle.key.VehicleVinStatus
+import com.heytesla.app.vehicle.key.VehicleVinStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
@@ -45,15 +42,17 @@ internal class VehicleVinUiTestHost(
     val servicePreferenceName = "${markerName}_activation"
     private val vinFixtureName = if (initiallyEnabledService || isolatedVinStore) markerName else "ui-regression"
     val vinFile = File(app.noBackupFilesDir, "vehicle-vin-tests/$vinFixtureName.enc")
-    val store = VehicleVinStore(app, vinFile,
-        if (initiallyEnabledService || isolatedVinStore) "heytesla.vin.test.$markerName.v1" else "heytesla.vin.test.ui-regression.v1")
+    val store = VehicleVinStore(
+        app,
+        vinFile,
+        if (initiallyEnabledService || isolatedVinStore) "heytesla.vin.test.$markerName.v1"
+        else "heytesla.vin.test.ui-regression.v1",
+    )
     lateinit var runtime: DiagnosticRuntime
         private set
     lateinit var activity: MainActivity
         private set
     var startCount = 0
-        private set
-    var associateCount = 0
         private set
     var consentChangeCount = 0
         private set
@@ -66,6 +65,8 @@ internal class VehicleVinUiTestHost(
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var contentReady = false
+    var diagnosticsExitCount = 0
+        private set
 
     fun launch(): MainActivity {
         activity = instrumentation.startActivitySync(
@@ -76,89 +77,97 @@ internal class VehicleVinUiTestHost(
                 AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
         }
         instrumentation.runOnMainSync {
-            if (initiallyEnabledService) check(BleDetectionPreference(app, servicePreferenceName).setEnabled(true))
-            runtime = DiagnosticRuntime(app, store,
-                TeslaBleKeyStore(app, "heytesla.key.test.ui-regression.v1"), markerName)
+            if (initiallyEnabledService) {
+                check(ServiceActivationPreference(app, servicePreferenceName).setEnabled(true))
+            }
+            runtime = DiagnosticRuntime(app, store, markerName)
             runtime.activityVisible = true
-            // 실제 runtime 저장·복원 결과를 전달하되 권한·association은 UI 소비값만 격리한다.
             scope.launch {
                 runtime.state.collect { snapshot ->
-                    state.value = snapshot.copy(bluetoothPermission = true, bluetoothScanPermission = true,
-                        locationPermission = true, locationEnabled = true, associationCount = 0)
+                    state.value = snapshot.copy(notificationListenerGranted = true, bluetoothPermission = true)
                 }
             }
             installContent()
         }
-        await { contentReady && runtime.state.value.vehicleVin.status != VehicleVinStatus.LOADING &&
-            !runtime.state.value.productVoiceResultsLoading &&
-            state.value.vehicleVin == runtime.state.value.vehicleVin }
+        await {
+            contentReady &&
+                runtime.state.value.vehicleVin.status != VehicleVinStatus.LOADING &&
+                !runtime.state.value.productVoiceResultsLoading &&
+                state.value.vehicleVin == runtime.state.value.vehicleVin
+        }
         instrumentation.waitForIdleSync()
         return activity
     }
 
-
-    var diagnosticsExitCount = 0
-        private set
-
     fun invalidate() { revision.value += 1 }
 
     private fun createActions(): AppActions = AppActions(
-            requestPermission = { forbidden() }, openSystemSettings = { forbidden() },
-            saveVehicleVin = runtime::saveVehicleVin,
-            vehicleVinChangeBlockedReason = {
-                foreignBlocked ?: if (state.value.bleFieldBusy()) "VIN_CHANGE_BLOCKED_ACTIVE_WORK" else runtime.vehicleVinChangeBlockedReason()
-            },
-            associateVehicle = { associateCount++; forbidden() },
-            setVehicleServiceEnabled = { enabled ->
-                if (enabled) { startCount++; forbidden() }
-                else runtime.setVehicleServiceEnabled(false)
-            },
-            vehicleServiceBlockedReason = { foreignBlocked ?: runtime.vehicleServiceBlockedReason() },
-            setProductHaptics = runtime::setProductHaptics,
-            canEditOpenAiKey = runtime::canEditOpenAiKey,
-            updateOpenAiKey = runtime::updateOpenAiKey,
-            canEditWakeWord = runtime::canEditWakeWord,
-            wakeWordError = runtime::wakeWordError,
-            saveWakeWord = runtime::saveWakeWord,
-            setProductVoiceConsent = { consent ->
-                consentChangeCount++
-                runtime.setProductVoiceConsent(consent)
-            },
-            refresh = { invalidate() }, startMicrophone = { forbidden() }, stopSession = { forbidden() },
-            querySupport = supportProbe::query, cancelSupport = { supportProbe.cancel() },
-            startTrial = { forbidden() }, finishCapture = { forbidden() }, cancelTrial = { forbidden() },
-            startTeslaKey = { _, _ -> startCount++; forbidden() },
-            cancelTeslaKey = { runtime.cancelTeslaKey() },
-            teslaKeyBlockedReason = { foreignBlocked ?: runtime.teslaKeyBlockedReason() },
-            leaveDiagnostics = {
-                diagnosticsExitCount++
-                supportProbe.cancel()
-                runtime.cancelTeslaKey("DIAGNOSTICS_HIDDEN")
-            },
-        )
+        requestPermission = { forbidden() },
+        openSystemSettings = { forbidden() },
+        saveVehicleVin = runtime::saveVehicleVin,
+        vehicleVinChangeBlockedReason = {
+            foreignBlocked ?: if (state.value.serviceActive) "VIN_CHANGE_BLOCKED_ACTIVE_WORK"
+            else runtime.vehicleVinChangeBlockedReason()
+        },
+        setVehicleServiceEnabled = { enabled ->
+            if (enabled) { startCount++; forbidden() }
+            else runtime.setVehicleServiceEnabled(false)
+        },
+        vehicleServiceBlockedReason = { foreignBlocked ?: runtime.vehicleServiceBlockedReason() },
+        setProductVoiceConsent = { consent ->
+            consentChangeCount++
+            runtime.setProductVoiceConsent(consent)
+        },
+        setProductHaptics = runtime::setProductHaptics,
+        canEditOpenAiKey = runtime::canEditOpenAiKey,
+        updateOpenAiKey = runtime::updateOpenAiKey,
+        canEditWakeWord = runtime::canEditWakeWord,
+        wakeWordError = runtime::wakeWordError,
+        saveWakeWord = runtime::saveWakeWord,
+        canEditFleetConfig = runtime::canEditFleetConfig,
+        saveFleetConfig = runtime::saveFleetConfig,
+        copyFleetPublicKey = { false },
+        startFleetLogin = { forbidden() },
+        logoutFleet = { forbidden() },
+        registerFleetPartnerDomain = { forbidden() },
+        openFleetVirtualKeyPair = { forbidden() },
+        queryFleetVehicleState = { forbidden() },
+        refresh = { invalidate() },
+        startMicrophone = { forbidden() },
+        stopSession = { forbidden() },
+        querySupport = supportProbe::query,
+        cancelSupport = { supportProbe.cancel() },
+        startTrial = { forbidden() },
+        finishCapture = { forbidden() },
+        cancelTrial = { forbidden() },
+        leaveDiagnostics = {
+            diagnosticsExitCount++
+            supportProbe.cancel()
+        },
+    )
 
     fun installContent() {
         contentReady = false
         activity.setContent {
             val snapshot by state.collectAsState()
-            val key by runtime.teslaKeyState.collectAsState()
-            val ble by runtime.bleProbeState.collectAsState()
             val support by supportState.collectAsState()
             val marker by revision.collectAsState()
             val homeRequest by activity.voiceResultsHomeRequests.collectAsState()
-            val actions = androidx.compose.runtime.remember(snapshot, key, ble, marker) { createActions() }
+            val actions = androidx.compose.runtime.remember(snapshot, marker) { createActions() }
             val density = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale ?: density.fontScale)) {
-                HeyTeslaApp(snapshot, support, SpeechTrialState(), ble, key, actions, homeRequest)
+                HeyTeslaApp(snapshot, support, SpeechTrialState(), actions, homeRequest)
             }
             SideEffect { contentReady = true }
         }
     }
 
     fun seedRegisteredVin() {
-        // 합성 VIN은 이 test-owned 암호화 저장소에만 저장한다.
         instrumentation.runOnMainSync { runtime.saveVehicleVin("00000000000000000") }
-        await { runtime.state.value.vehicleVin.status == VehicleVinStatus.READY && state.value.vehicleVin == runtime.state.value.vehicleVin }
+        await {
+            runtime.state.value.vehicleVin.status == VehicleVinStatus.READY &&
+                state.value.vehicleVin == runtime.state.value.vehicleVin
+        }
     }
 
     fun await(predicate: () -> Boolean) {
@@ -176,12 +185,12 @@ internal class VehicleVinUiTestHost(
         instrumentation.runOnMainSync {
             if (!::runtime.isInitialized || !::activity.isInitialized) return@runOnMainSync
             runtime.activityVisible = false
-            runtime.cancelTeslaKey("TEST_HOST_CLOSED")
             supportProbe.cancel()
             scope.cancel()
             activity.finish()
         }
     }
 
-    private fun forbidden(): Nothing = throw AssertionError("VIN consumer 시험에서 실제 권한·라디오·오디오 작업을 호출할 수 없습니다")
+    private fun forbidden(): Nothing =
+        throw AssertionError("VIN consumer 시험에서 실제 권한·네트워크·오디오 작업을 호출할 수 없습니다")
 }

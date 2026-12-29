@@ -225,8 +225,7 @@ internal fun ServicePermissionWarning(state: DiagnosticState) {
 
 internal fun servicePermissionWarningText(state: DiagnosticState): String? {
     val missing = buildList {
-        if (!state.bluetoothPermission || !state.bluetoothScanPermission) add("Bluetooth")
-        if (!state.locationPermission) add("정확한 위치")
+        if (!state.notificationListenerGranted && !state.bluetoothPermission) add("알림 접근")
         if (!state.notificationPermission) add("알림")
         if (state.productVoiceConsent && !state.microphonePermission) add("마이크")
     }

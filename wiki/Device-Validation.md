@@ -27,6 +27,24 @@
 
 |구분|현재 전달된 사실과 한계|
 |---|---|
+|소스·생성 APK|**`1.0.0` / 102**, `arm64-v8a`, `app/build/outputs/apk/debug/app-debug.apk`, 152,510,531바이트. SHA-256 `f40ce116d08fba122425f954d8ac87930f2b81fccfc43e6542dc3767d74b894c`. **아직 S23 Ultra에 설치하지 않은 소스·APK 상태다.** (이전 BLE 마일스톤 `0.101.0`은 `archive/ble-v0.101.0` 브랜치에 보관)|
+|휴대폰 설치·실제 상태|S23 Ultra 미연결(원격 작업) — 마지막 설치본은 `0.101.0 / 101`, 감지 ON. `1.0.0 / 102` 보존 설치 및 기기 smoke 미실행.|
+|데이터 보존 설계|기존 VIN(`no_backup/vehicle-vin/registered.enc`), OpenAI 키(`no_backup/openai-voice-v1.enc`), 호출어·진동·동의 설정(`ble_field_run`), 최근 음성 결과(`product-voice-transcripts`), 순환 로그(`events-v2.jsonl`) 경로와 KeyStore alias를 유지. 신규 Fleet 설정·토큰·세션 캐시는 별도 `no_backup/tesla-fleet-*.enc` 및 별도 KeyStore alias 사용.|
+|호스트 검증|음성 모델·AAR SHA-256 일치. Python 265건 통과. JVM 294건(실행 285건 전원 통과, 외부 Live 키 필요한 9건 skip — `ProximityCoordinatorTest`, `FleetVirtualKeyStoreTest`, `FleetConfigAndTokenStoreTest`, `FleetOAuthClientTest`, 실제 Bolt SDK 3.1.5 + MockWebServer `FleetFrunkControllerTest` 및 기존 음성/로그/UI 테스트 포함). Lint 오류 0·경고 19. Debug·AndroidTest APK 빌드 성공, 실기기 계측 미실행.|
+|실차 검증 범위|실차 BLE 스캔 0회·GATT 연결 0회 구조와 MockWebServer 기반 EC P-256 서명 프렁크·안전 게이트·무재시도 타임아웃을 호스트에서 확인했다. 실제 Samsung S23 Ultra의 Tesla 공식 앱 알림 감지, 알림 리스너 재연결, AndroidKeyStore `PURPOSE_AGREE_KEY` ECDH, 실제 Tesla OAuth·Virtual Key 페어링·Fleet API 지연 및 물리 프렁크 개방은 미검증이다.|
+
+### 1.0.0 온보딩 및 실차 확인 순서
+
+1. 설정 → 차량 · Fleet API → **공개키 복사**로 PEM 공개키를 복사해 `https://<도메인>/.well-known/appspecific/com.tesla.3p.public-key.pem`에 정적 업로드한다(중계 서버 없음).
+2. Tesla Developer Console에서 앱을 등록하고 Redirect URI(`heytesla://oauth/callback`), 허용 도메인, 스코프(`openid offline_access vehicle_device_data vehicle_cmds`)를 설정한다.
+3. 앱 설정 → 차량 · Fleet API에서 `Client ID`, `Client Secret`, 도메인, 리전(`NA_APAC`)을 암호화 저장한 뒤 **도메인 등록**(`POST /api/1/partner_accounts`) → **Tesla 로그인** → **가상 키 등록**(`https://tesla.com/_ak/<도메인>`)을 완료한다.
+4. 설정 → 권한·기본 비서에서 **알림 접근(Tesla 폰 키 감지)**, 마이크, 알림, 기본 디지털 비서(Hey Tesla)를 확인하고 홈 서비스를 켠다.
+5. 개발자 진단 → **Fleet 상태·근접**에서 1회 읽기 전용 조회로 온라인/기어 상태를 먼저 확인한 뒤, 주차·주변 안전 확인 상태에서 폰 키 근접 → 준비 진동 → “프렁크 열어줘” 발화로 실차 지연과 응답을 확인한다.
+
+## 0.101.0 — 당시 설치·검증 기록
+
+|구분|당시 확인 결과|
+|---|---|
 |소스·생성 APK|**`0.101.0` / 101**, `arm64-v8a`, `app/build/outputs/apk/debug/app-debug.apk`, 148,565,193바이트. SHA-256 `a684e24ffe7dc16f12b914cfb48019fa43145b7ca00109a3d63ae04e24bdb93a`. 설치된 base APK와 일치한다.|
 |휴대폰 설치·실제 상태|S23 Ultra `0.100.0 / 100` → `0.101.0 / 101` 보존 설치. 감지 ON 유지. 이전 실행 미종료 기록 뒤 `BLE_FIELD_RUNNING`·`ASSISTANT_READY`와 관찰·비콘·비서 서비스 자동 복원을 확인했다. 차량 연결·음성 `IDLE`, 마이크 서비스 미실행.|
 |데이터 보존|설치 직후 비캐시 755개 모두 SHA-256 일치. 자동 복원 관측 시 기존 로그에 12행 추가, 이전 바이트 그대로 보존. 나머지 754개 동일(설정 47개·음성 결과 30개·녹음 관련 파일 51개 포함).|

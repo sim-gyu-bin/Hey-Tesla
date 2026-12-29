@@ -67,7 +67,7 @@ internal fun WakeWordSection(state: DiagnosticState, actions: AppActions) {
             lifecycle.addObserver(observer)
             onDispose { lifecycle.removeObserver(observer) }
         }
-        WakeWordSheet(current, state.bleDetectionEnabled || state.bleFieldBusy(), actions) { editing = false }
+        WakeWordSheet(current, state.serviceEnabled || state.serviceActive, actions) { editing = false }
     }
 }
 

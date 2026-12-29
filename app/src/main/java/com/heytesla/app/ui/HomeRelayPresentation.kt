@@ -1,12 +1,15 @@
 package com.heytesla.app.ui
 
 import com.heytesla.app.DiagnosticState
-import com.heytesla.app.vehicle.connection.TeslaConnectionStage
-import com.heytesla.app.vehicle.protocol.TeslaGear
+import com.heytesla.app.fleet.FleetAuthStatus
+import com.heytesla.app.fleet.FleetConfigStatus
+import com.heytesla.app.fleet.FleetStage
+import com.heytesla.app.proximity.ProximityStage
+import com.heytesla.app.speech.product.ProductVoiceStage
 
 internal enum class RelaySignal {
     OFF, RADAR, BRIDGE, VOICE_PREPARING, LISTENING, RECOGNIZING,
-    FRUNK_SENT, FRUNK_ACK, FRUNK_OPEN_REPORT, WARNING, ERROR,
+    FRUNK_SENT, FRUNK_ACK, WARNING, ERROR,
 }
 
 internal enum class RelayNode(val label: String) {
@@ -15,103 +18,89 @@ internal enum class RelayNode(val label: String) {
 
 internal data class HomeRelayPresentation(
     val signal: RelaySignal = RelaySignal.OFF,
-    val detection: RelayNode = RelayNode.IDLE,
-    val connection: RelayNode = RelayNode.IDLE,
+    val proximity: RelayNode = RelayNode.IDLE,
+    val fleet: RelayNode = RelayNode.IDLE,
     val voice: RelayNode = RelayNode.IDLE,
     val frunk: RelayNode = RelayNode.IDLE,
     val frunkResult: ProductFrunkResult = ProductFrunkResult.NONE,
 )
 
-/** Display only: no stage is carried forward or derived from saved transcript/gear history. */
+/** 표시 전용: 저장된 이전 결과나 과거 근접 상태로 단계를 승격하지 않는다. */
 internal fun homeRelayPresentation(
     state: DiagnosticState,
     service: VehicleServicePresentation = vehicleServicePresentation(state),
 ): HomeRelayPresentation {
     val status = service.kind
-    val connectionStage = state.vehicleConnection.stage
     if (status == VehicleServiceStatus.RESTART_REQUIRED) {
-        return HomeRelayPresentation(RelaySignal.ERROR, detection = RelayNode.BLOCKED)
+        return HomeRelayPresentation(RelaySignal.ERROR, proximity = RelayNode.BLOCKED)
     }
-    if (status == VehicleServiceStatus.OFF) {
+    if (status == VehicleServiceStatus.OFF || status == VehicleServiceStatus.STOPPING) {
         return HomeRelayPresentation(if (service.error) RelaySignal.ERROR else RelaySignal.OFF)
     }
-    if (status == VehicleServiceStatus.STOPPING) {
-        return HomeRelayPresentation(if (service.error) RelaySignal.ERROR else RelaySignal.OFF)
-    }
-    if (status == VehicleServiceStatus.FAILED) {
-        return HomeRelayPresentation(RelaySignal.ERROR, detection = RelayNode.BLOCKED)
-    }
-    val detectionPermissionMissing = !state.bluetoothPermission || !state.bluetoothScanPermission ||
-        !state.locationPermission || !state.notificationPermission
-    if (status == VehicleServiceStatus.STARTING) {
-        return if (service.error || detectionPermissionMissing) HomeRelayPresentation(
-            if (service.error) RelaySignal.ERROR else RelaySignal.WARNING, detection = RelayNode.BLOCKED,
-        ) else HomeRelayPresentation(RelaySignal.RADAR, detection = RelayNode.ACTIVE)
-    }
-    if (!state.observationServiceRunning || !state.bleFieldTrialActive) {
-        return HomeRelayPresentation(if (service.error) RelaySignal.ERROR else RelaySignal.WARNING,
-            detection = RelayNode.BLOCKED)
+    if (!state.serviceActive) {
+        return HomeRelayPresentation(
+            if (service.error) RelaySignal.ERROR else RelaySignal.WARNING,
+            proximity = RelayNode.BLOCKED,
+        )
     }
 
-    val liveConnection = when (connectionStage) {
-        TeslaConnectionStage.PREPARING, TeslaConnectionStage.CONNECTING, TeslaConnectionStage.CHECKING_VEHICLE,
-        TeslaConnectionStage.WAKING_VEHICLE, TeslaConnectionStage.AUTHENTICATING,
-        TeslaConnectionStage.MONITORING, TeslaConnectionStage.EXECUTING -> true
-        else -> false
+    val proximityPermissionMissing = !state.notificationListenerGranted && !state.bluetoothPermission
+    val proximityNode = when {
+        proximityPermissionMissing -> RelayNode.BLOCKED
+        state.proximity.stage == ProximityStage.NEAR -> RelayNode.OBSERVED
+        state.proximity.stage == ProximityStage.DEBOUNCING -> RelayNode.ACTIVE
+        else -> RelayNode.ACTIVE
     }
-    val freshPark = (connectionStage == TeslaConnectionStage.MONITORING ||
-        connectionStage == TeslaConnectionStage.EXECUTING) &&
-        state.vehicleConnection.parkFresh && state.vehicleConnection.gear == TeslaGear.P
-    val detection = when {
-        detectionPermissionMissing -> RelayNode.BLOCKED
-        state.present || liveConnection -> RelayNode.OBSERVED
-        state.bleFieldScanRunning -> RelayNode.ACTIVE
+
+    val fleetConfigured = state.fleet.configStatus == FleetConfigStatus.READY &&
+        state.fleet.authStatus == FleetAuthStatus.SIGNED_IN
+    val fleetNode = when {
+        !fleetConfigured || state.fleet.stage == FleetStage.FAILED ||
+            state.fleet.stage == FleetStage.BLOCKED || state.fleet.stage == FleetStage.TIMEOUT_UNKNOWN ->
+            RelayNode.BLOCKED
+        state.fleet.stage == FleetStage.CHECKING_VEHICLE || state.fleet.stage == FleetStage.WAKING_VEHICLE ||
+            state.fleet.stage == FleetStage.SENDING_COMMAND || state.fleet.stage == FleetStage.PREPARING ->
+            RelayNode.ACTIVE
+        fleetConfigured -> RelayNode.OBSERVED
         else -> RelayNode.IDLE
     }
-    val result = service.frunkResult.takeIf { connectionStage == TeslaConnectionStage.EXECUTING ||
-        connectionStage == TeslaConnectionStage.STOPPED || connectionStage == TeslaConnectionStage.FAILED ||
-        connectionStage == TeslaConnectionStage.BLOCKED } ?: ProductFrunkResult.NONE
-    val frunk = when (result) {
+
+    val voiceNode = when {
+        status == VehicleServiceStatus.VOICE_FAILED || status == VehicleServiceStatus.CONSENT_REQUIRED ||
+            status == VehicleServiceStatus.ASSISTANT_REQUIRED || status == VehicleServiceStatus.ASSISTANT_NOT_READY ||
+            status == VehicleServiceStatus.MICROPHONE_REQUIRED || status == VehicleServiceStatus.VOICE_PREFERENCE_FAILED ->
+            RelayNode.BLOCKED
+        state.productVoice.stage == ProductVoiceStage.COMMAND_READY -> RelayNode.OBSERVED
+        state.productVoice.stage == ProductVoiceStage.PREPARING ||
+            state.productVoice.stage == ProductVoiceStage.LISTENING ||
+            state.productVoice.stage == ProductVoiceStage.RECOGNIZING -> RelayNode.ACTIVE
+        else -> RelayNode.IDLE
+    }
+
+    val result = service.frunkResult
+    val frunkNode = when (result) {
         ProductFrunkResult.SENT -> RelayNode.ACTIVE
-        ProductFrunkResult.ACKNOWLEDGED, ProductFrunkResult.OPEN_REPORTED -> RelayNode.OBSERVED
+        ProductFrunkResult.ACKNOWLEDGED -> RelayNode.OBSERVED
+        ProductFrunkResult.TIMEOUT_UNKNOWN -> RelayNode.BLOCKED
         ProductFrunkResult.NONE -> if (status == VehicleServiceStatus.EXECUTING) RelayNode.ACTIVE else RelayNode.IDLE
     }
-    val connection = when {
-        detection == RelayNode.BLOCKED || status == VehicleServiceStatus.PARK_REQUIRED ||
-            status == VehicleServiceStatus.CONNECTION_FAILED || connectionStage == TeslaConnectionStage.BLOCKED ->
-            RelayNode.BLOCKED
-        freshPark -> RelayNode.OBSERVED
-        liveConnection -> RelayNode.ACTIVE
-        else -> RelayNode.IDLE
-    }
-    val voice = when {
-        detection == RelayNode.BLOCKED -> RelayNode.IDLE
-        status == VehicleServiceStatus.VOICE_FAILED || status == VehicleServiceStatus.BLOCKED ||
-            status == VehicleServiceStatus.CONSENT_REQUIRED || status == VehicleServiceStatus.ASSISTANT_REQUIRED ||
-            status == VehicleServiceStatus.ASSISTANT_NOT_READY || status == VehicleServiceStatus.MICROPHONE_REQUIRED ||
-            status == VehicleServiceStatus.VOICE_PREFERENCE_FAILED -> RelayNode.BLOCKED
-        !freshPark -> RelayNode.IDLE
-        status == VehicleServiceStatus.COMMAND_READY -> RelayNode.OBSERVED
-        status == VehicleServiceStatus.VOICE_PREPARING || status == VehicleServiceStatus.LISTENING ||
-            status == VehicleServiceStatus.RECOGNIZING -> RelayNode.ACTIVE
-        else -> RelayNode.IDLE
-    }
+
     val signal = when {
         service.error -> RelaySignal.ERROR
-        detection == RelayNode.BLOCKED || voice == RelayNode.BLOCKED -> RelaySignal.WARNING
+        proximityNode == RelayNode.BLOCKED || fleetNode == RelayNode.BLOCKED || voiceNode == RelayNode.BLOCKED ->
+            RelaySignal.WARNING
         result == ProductFrunkResult.SENT -> RelaySignal.FRUNK_SENT
         result == ProductFrunkResult.ACKNOWLEDGED -> RelaySignal.FRUNK_ACK
-        result == ProductFrunkResult.OPEN_REPORTED -> RelaySignal.FRUNK_OPEN_REPORT
         else -> when (status) {
-            VehicleServiceStatus.CONNECTING, VehicleServiceStatus.CHECKING_VEHICLE,
-            VehicleServiceStatus.WAKING_VEHICLE, VehicleServiceStatus.AUTHENTICATING,
-            VehicleServiceStatus.PARK_REQUIRED, VehicleServiceStatus.EXECUTING -> RelaySignal.BRIDGE
+            VehicleServiceStatus.CHECKING_VEHICLE, VehicleServiceStatus.WAKING_VEHICLE,
+            VehicleServiceStatus.EXECUTING -> RelaySignal.BRIDGE
             VehicleServiceStatus.VOICE_PREPARING -> RelaySignal.VOICE_PREPARING
             VehicleServiceStatus.LISTENING -> RelaySignal.LISTENING
             VehicleServiceStatus.RECOGNIZING, VehicleServiceStatus.COMMAND_READY -> RelaySignal.RECOGNIZING
-            VehicleServiceStatus.WAITING -> if (freshPark) RelaySignal.BRIDGE else RelaySignal.RADAR
+            VehicleServiceStatus.PROXIMITY_NEAR -> RelaySignal.BRIDGE
+            VehicleServiceStatus.WAITING -> RelaySignal.RADAR
             else -> RelaySignal.OFF
         }
     }
-    return HomeRelayPresentation(signal, detection, connection, voice, frunk, result)
+    return HomeRelayPresentation(signal, proximityNode, fleetNode, voiceNode, frunkNode, result)
 }

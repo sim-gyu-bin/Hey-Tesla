@@ -1,6 +1,6 @@
 package com.heytesla.app.logging
 
-import com.heytesla.app.diagnostics.BleTrialSummaryJson
+import com.heytesla.app.logging.legacy.HistoricalReasons
 import com.heytesla.app.speech.product.ProductVoiceGuardReason
 
 /** schema33 제품 snapshot 전용 고정 코드. 원문·인식 후보·PCM·차량 식별자/시각은 받지 않는다. */
@@ -51,8 +51,13 @@ internal object ProductServiceLog {
         "FRUNK_COMMAND_NOT_WRITTEN", "FRUNK_ACTION_REJECTED", "FRUNK_VIN_SNAPSHOT_CHANGED",
         "FRUNK_ACTION_RESPONSE_UNKNOWN", "FRUNK_OPEN_NOT_OBSERVED", "FRUNK_SEQUENCE_REQUIRED",
         "FRUNK_PROTOCOL_RESPONSE_INVALID", "FRUNK_PURPOSE_INVALID",
+        "PROXIMITY_DEPARTED", "PROXIMITY_COOLDOWN", "PROXIMITY_ACCESS_REQUIRED",
+        "FLEET_CONFIG_REQUIRED", "FLEET_LOGIN_REQUIRED", "NETWORK_OFFLINE",
+        "GEAR_NOT_PARK", "VEHICLE_MOVING", "DRIVE_STATE_UNAVAILABLE", "FRUNK_ALREADY_OPEN",
+        "VIRTUAL_KEY_NOT_PAIRED", "AUTH_RELOGIN_REQUIRED", "COMMAND_TIMEOUT_UNKNOWN",
+        "WAKE_COOLDOWN_ACTIVE", "WAKE_UP_FAILED", "VEHICLE_WAKE_TIMEOUT",
     )
 
     fun isAllowedReason(value: String): Boolean = value in reasons || value in wakeReasons ||
-        ProductVoiceGuardReason.fromCode(value) != null || BleTrialSummaryJson.isAllowedReason(value)
+        ProductVoiceGuardReason.fromCode(value) != null || HistoricalReasons.isAllowedReason(value)
 }

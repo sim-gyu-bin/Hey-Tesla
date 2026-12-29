@@ -1,22 +1,12 @@
 package com.heytesla.app
 
-import android.companion.CompanionDeviceService
-import android.companion.DevicePresenceEvent
 import android.content.ComponentName
 import android.os.Looper
 import android.os.Bundle
-import android.os.SystemClock
 import android.service.voice.VoiceInteractionService
 import android.service.voice.VoiceInteractionSession
 import android.service.voice.VoiceInteractionSessionService
 import android.widget.TextView
-
-class PresenceService : CompanionDeviceService() {
-    override fun onDevicePresenceEvent(event: DevicePresenceEvent) {
-        val received = SystemClock.elapsedRealtime()
-        (application as DiagnosticApp).runtime.presence(event.associationId, event.event, received)
-    }
-}
 
 class AssistantService : VoiceInteractionService() {
     private var ready = false
@@ -70,7 +60,7 @@ class AssistantService : VoiceInteractionService() {
 class AssistantSessionService : VoiceInteractionSessionService() {
     override fun onNewSession(args: Bundle?): VoiceInteractionSession = object : VoiceInteractionSession(this) {
         override fun onCreateContentView() = TextView(context).apply {
-            text = "Hey Tesla\n차량 연결·앱 키 인증·신선한 P와 음성 동의가 있을 때 대기합니다.\n현재 상태와 설정은 앱에서 확인하세요."
+            text = "Hey Tesla\n폰 키 근접과 음성 동의가 있을 때 대기합니다.\n현재 상태와 설정은 앱에서 확인하세요."
             setPadding(32, 32, 32, 32)
         }
     }

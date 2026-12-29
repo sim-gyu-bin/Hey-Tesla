@@ -1,52 +1,51 @@
 package com.heytesla.app.ui
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.heytesla.app.vehicle.ble.BleProbeState
-import com.heytesla.app.vehicle.ble.BleProbeStatus
 import com.heytesla.app.DiagnosticState
 import com.heytesla.app.speech.SpeechTrialState
 import com.heytesla.app.speech.product.ProductVoiceTranscriptRecord
@@ -60,46 +59,56 @@ import java.time.format.DateTimeFormatter
 internal fun HomeScreen(
     state: DiagnosticState,
     trial: SpeechTrialState,
-    ble: BleProbeState,
     onOpenSettings: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     onStopSession: () -> Unit,
     onSetServiceEnabled: (Boolean) -> Unit,
     serviceBlockedReason: String?,
 ) {
-    val cleanupFailed = ble.status == BleProbeStatus.CLEANUP_FAILED || productCleanupUncertain(state)
+    val cleanupFailed = productCleanupUncertain(state)
     val presentation = vehicleServicePresentation(state)
-    val startBlocked = serviceBlockedReason.takeIf { !state.bleDetectionEnabled }
+    val startBlocked = serviceBlockedReason.takeIf { !state.serviceEnabled }
     val audioCleanupFailed = trial.reason?.contains("RESTART_REQUIRED") == true
     val hasServiceError = cleanupFailed || audioCleanupFailed || presentation.error
     val status = if (cleanupFailed || audioCleanupFailed) "자원 정리 불명" else presentation.title
-    val permissionWarning = if (state.bleDetectionEnabled) servicePermissionWarningText(state) else null
+    val permissionWarning = if (state.serviceEnabled) servicePermissionWarningText(state) else null
     val processing = state.sessionId != null || state.speechDiagnosticActive || trial.active
     val relay = if (cleanupFailed || audioCleanupFailed) {
-        HomeRelayPresentation(RelaySignal.ERROR, detection = RelayNode.BLOCKED)
+        HomeRelayPresentation(RelaySignal.ERROR, proximity = RelayNode.BLOCKED)
     } else homeRelayPresentation(state, presentation)
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-        horizontalAlignment = Alignment.CenterHorizontally) {
-        Column(Modifier.fillMaxWidth().padding(vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             HomeHeader(
                 if (state.vehicleVin.status == VehicleVinStatus.READY) state.vehicleVin.maskedVin ?: "VIN 확인 필요"
-                else "VIN 등록 필요", status, if (relay.signal == RelaySignal.OFF) SecondaryText else relayColor(relay),
+                else "VIN 등록 필요",
+                status,
+                if (relay.signal == RelaySignal.OFF) SecondaryText else relayColor(relay),
                 onOpenSettings,
             )
             if (cleanupFailed || audioCleanupFailed || permissionWarning != null || processing) {
                 RelayPanel(border = (if (cleanupFailed || audioCleanupFailed) Coral else AppWarningColor).copy(alpha = .56f)) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (cleanupFailed || audioCleanupFailed) {
-                            Text(if (audioCleanupFailed) "오디오 정리 불명 · 앱 프로세스를 다시 시작해 주세요."
-                                else "연결 정리 불명 · 새 작업 차단 · 앱 프로세스 재시작 필요", color = Coral)
+                            Text(
+                                if (audioCleanupFailed) "오디오 정리 불명 · 앱 프로세스를 다시 시작해 주세요."
+                                else "자원 정리 불명 · 새 작업 차단 · 앱 프로세스 재시작 필요",
+                                color = Coral,
+                            )
                         }
                         permissionWarning?.let { Text(it, color = AppWarningColor) }
                         if (processing) {
-                            Text(if (state.speechDiagnosticActive && !trial.active && state.sessionId == null)
-                                "오디오 사용 종료를 기다리고 있어요." else "마이크·음성 진단이 진행 중이에요.",
-                                color = SecondaryText)
+                            Text(
+                                if (state.speechDiagnosticActive && !trial.active && state.sessionId == null)
+                                    "오디오 사용 종료를 기다리고 있어요." else "마이크·음성 진단이 진행 중이에요.",
+                                color = SecondaryText,
+                            )
                             OutlinedButton(onClick = onStopSession, modifier = Modifier.heightIn(min = 48.dp)) {
                                 Text("진행 중인 세션 중지")
                             }
@@ -107,15 +116,22 @@ internal fun HomeScreen(
                     }
                 }
             }
-            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(
+                Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 VehicleRelayHero(relay)
-                Text(status, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center,
+                Text(
+                    status,
+                    style = MaterialTheme.typography.headlineSmall,
+                    textAlign = TextAlign.Center,
                     color = if (hasServiceError) Coral else PrimaryText,
                     modifier = Modifier.semantics {
                         liveRegion = LiveRegionMode.Polite
                         if (hasServiceError) error(if (cleanupFailed || audioCleanupFailed) status else presentation.text)
-                    })
+                    },
+                )
                 if (!cleanupFailed && !audioCleanupFailed) presentation.description?.let {
                     Text(it, style = MaterialTheme.typography.bodyMedium, color = SecondaryText, textAlign = TextAlign.Center)
                 }
@@ -126,16 +142,26 @@ internal fun HomeScreen(
                     Text(it, style = MaterialTheme.typography.bodyMedium, color = Coral, textAlign = TextAlign.Center)
                 }
                 if (startBlocked != null && !cleanupFailed && !audioCleanupFailed) {
-                    Text(vehicleServiceReasonLabel(startBlocked), style = MaterialTheme.typography.bodyMedium,
-                        color = AppWarningColor, textAlign = TextAlign.Center)
+                    Text(
+                        vehicleServiceReasonLabel(startBlocked),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AppWarningColor,
+                        textAlign = TextAlign.Center,
+                    )
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                CircularQuickAction(if (state.bleDetectionEnabled) "서비스 끄기" else "서비스 켜기",
-                    AppSymbol.POWER, Modifier.weight(1f), checked = state.bleDetectionEnabled,
-                    enabled = state.bleDetectionEnabled || startBlocked == null,
-                    onClick = { onSetServiceEnabled(!state.bleDetectionEnabled) })
+            Row(
+                Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                CircularQuickAction(
+                    if (state.serviceEnabled) "서비스 끄기" else "서비스 켜기",
+                    AppSymbol.POWER,
+                    Modifier.weight(1f),
+                    checked = state.serviceEnabled,
+                    enabled = state.serviceEnabled || startBlocked == null,
+                    onClick = { onSetServiceEnabled(!state.serviceEnabled) },
+                )
                 CircularQuickAction("설정", AppSymbol.SETTINGS, Modifier.weight(1f), onClick = onOpenSettings)
                 CircularQuickAction("개발자 진단", AppSymbol.DIAGNOSTICS, Modifier.weight(1f), onClick = onOpenDiagnostics)
             }
@@ -146,15 +172,25 @@ internal fun HomeScreen(
 }
 
 @Composable
-private fun HomeHeader(vehicleId: String, status: String, statusColor: androidx.compose.ui.graphics.Color,
-    onOpenSettings: () -> Unit) {
+private fun HomeHeader(
+    vehicleId: String,
+    status: String,
+    statusColor: Color,
+    onOpenSettings: () -> Unit,
+) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val compact = maxWidth.value / LocalDensity.current.fontScale < 330f
         Column {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Text("Hey Tesla", Modifier.weight(1f).semantics { heading() },
-                    style = MaterialTheme.typography.headlineLarge)
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Hey Tesla",
+                    Modifier.weight(1f).semantics { heading() },
+                    style = MaterialTheme.typography.headlineLarge,
+                )
                 if (!compact) StatusBadge(status, statusColor, Modifier.widthIn(max = 146.dp))
                 Box(
                     Modifier.size(48.dp).clickable(role = Role.Button, onClick = onOpenSettings)
@@ -168,23 +204,17 @@ private fun HomeHeader(vehicleId: String, status: String, statusColor: androidx.
     }
 }
 
-/** 복원된 결과는 표시만 한다. 음성·차량 실행 콜백을 전달하지 않는다. */
 @Composable
 private fun RecentProductVoiceResults(state: DiagnosticState) {
     var expanded by rememberSaveable { mutableStateOf(false) }
-    // 원문과 선택 항목은 저장 가능한 Compose 상태에 넣지 않는다.
     var selected by remember { mutableStateOf<ProductVoiceTranscriptRecord?>(null) }
     val records = state.productVoiceResults
     val count = minOf(records.size, 5)
     val showAll = expanded && count > 3
     val visibleCount = if (showAll) count else minOf(count, 3)
     val detail = selected?.let { records.firstOrNull { record -> record == it } }
-    LaunchedEffect(selected, detail) {
-        if (detail == null) selected = null
-    }
-    LaunchedEffect(count > 3) {
-        if (count <= 3) expanded = false
-    }
+    LaunchedEffect(selected, detail) { if (detail == null) selected = null }
+    LaunchedEffect(count > 3) { if (count <= 3) expanded = false }
     val zone = ZoneId.systemDefault()
     val today = LocalDate.now(zone)
     val hasNotice = state.productVoiceResultsLoading ||
@@ -220,8 +250,10 @@ private fun RecentProductVoiceResults(state: DiagnosticState) {
 private fun VoiceResultNotices(state: DiagnosticState) {
     Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (state.productVoiceResultsLoading) {
-            Text("저장된 음성 결과를 불러오는 중이에요.",
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            Text(
+                "저장된 음성 결과를 불러오는 중이에요.",
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
         } else if (state.productVoiceResults.isEmpty() && state.productVoiceResultsReadFailure == null) {
             Text("아직 음성 결과가 없어요.", style = MaterialTheme.typography.bodyLarge, color = SecondaryText)
         }
@@ -232,7 +264,8 @@ private fun VoiceResultNotices(state: DiagnosticState) {
                     "INVALID_RECORD" -> "음성 결과 읽기 실패 · 일부 보관 파일을 확인할 수 없어요."
                     else -> "음성 결과 읽기 실패 · 이전 결과를 불러오지 못했어요."
                 },
-                color = Coral, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                color = Coral,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             )
         }
         state.productTranscriptWriteFailure?.let { failure ->
@@ -244,7 +277,8 @@ private fun VoiceResultNotices(state: DiagnosticState) {
                         "INVALID_RECORD" -> "보관 항목을 확인하지 못했어요."
                         else -> "파일 보관 중 오류가 있었어요."
                     } + " 일부 결과는 앱 종료 후 남지 않을 수 있어요.",
-                color = Coral, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                color = Coral,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             )
         }
     }
@@ -284,6 +318,7 @@ private val voiceResultClock = DateTimeFormatter.ofPattern("HH:mm")
 private val voiceResultDayClock = DateTimeFormatter.ofPattern("M/d HH:mm")
 private val voiceResultFullClock = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProductVoiceResultRow(
     record: ProductVoiceTranscriptRecord,
@@ -301,13 +336,24 @@ private fun ProductVoiceResultRow(
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(record.displayText(), style = MaterialTheme.typography.bodyLarge, color = PrimaryText,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            record.displayText(),
+            style = MaterialTheme.typography.bodyLarge,
+            color = PrimaryText,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             StatusBadge(verdict.short, verdict.tint, Modifier.align(Alignment.CenterVertically).padding(end = 8.dp))
-            Row(Modifier.align(Alignment.CenterVertically),
-                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.align(Alignment.CenterVertically),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(time, style = MaterialTheme.typography.bodySmall, color = SecondaryText)
                 AppIcon(AppSymbol.CHEVRON, modifier = Modifier.size(16.dp), tint = SecondaryText)
             }
@@ -338,10 +384,16 @@ private fun ProductVoiceResultSheet(
                 .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Text("음성 결과 상세", Modifier.weight(1f).semantics { heading() },
-                    style = MaterialTheme.typography.headlineSmall)
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "음성 결과 상세",
+                    Modifier.weight(1f).semantics { heading() },
+                    style = MaterialTheme.typography.headlineSmall,
+                )
                 TextButton(onClick = dismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("닫기") }
             }
             StatusBadge(verdict.short, verdict.tint)
@@ -360,26 +412,15 @@ private fun vehicleServiceReasonLabel(reason: String): String = when (reason) {
     "VIN_LOADING" -> "차량 VIN을 복원하고 있어요."
     "VIN_NOT_REGISTERED", "VIN_NOT_READY" -> "설정에서 차량 VIN을 등록해 주세요."
     "VIN_SAVING" -> "차량 VIN 저장이 끝나야 해요."
-    "VIN_LOAD_FAILED", "VIN_SAVE_FAILED", "VIN_STORE_FAILED" -> "차량 VIN 저장 상태를 설정에서 확인해 주세요."
-    "ASSOCIATION_REQUIRED" -> "설정에서 차량을 등록해 주세요."
-    "MULTIPLE_ASSOCIATIONS_UNSUPPORTED" -> "시스템 차량 등록이 하나여야 해요."
-    "BLUETOOTH_OFF" -> "설정에서 Bluetooth를 켜 주세요."
-    "OBSERVATION_BLUETOOTH_PERMISSION_REQUIRED" -> "설정에서 Bluetooth 연결 권한을 허용해 주세요."
-    "BLUETOOTH_SCAN_PERMISSION_REQUIRED" -> "설정에서 Bluetooth 스캔 권한을 허용해 주세요."
-    "BLE_LOCATION_PERMISSION_REQUIRED" -> "설정에서 정확한 위치 권한을 허용해 주세요."
-    "BLE_LOCATION_DISABLED" -> "설정에서 시스템 위치 서비스를 켜 주세요."
-    "OBSERVATION_NOTIFICATION_PERMISSION_REQUIRED", "OBSERVATION_NOTIFICATIONS_BLOCKED" ->
-        "설정에서 서비스 알림을 허용해 주세요."
-    "LOCAL_CLEANUP_FAILED_RESTART_REQUIRED", "LOCAL_CLOSE_FAILED_RESTART_REQUIRED" ->
-        "자원 정리 실패로 앱 재시작이 필요해요."
-    "LEASE_UNAVAILABLE", "OBSERVATION_ACTIVE", "SPEECH_SUPPORT_RUNNING" ->
-        "진행 중인 진단을 먼저 종료해 주세요."
+    "VIN_LOAD_FAILED", "VIN_SAVE_FAILED", "VIN_STORE_FAILED", "VIN_RESTORE_FAILED" ->
+        "차량 VIN 저장 상태를 설정에서 확인해 주세요."
+    "PROXIMITY_ACCESS_REQUIRED" -> "설정에서 알림 접근(Tesla 폰 키 감지)을 허용해 주세요."
+    "FLEET_CONFIG_REQUIRED" -> "설정에서 Tesla Fleet API OAuth 정보를 등록해 주세요."
+    "FLEET_LOGIN_REQUIRED" -> "설정에서 Tesla 계정 로그인을 완료해 주세요."
+    "LOCAL_CLEANUP_FAILED_RESTART_REQUIRED" -> "자원 정리 실패로 앱 재시작이 필요해요."
+    "LEASE_UNAVAILABLE", "SPEECH_SUPPORT_RUNNING" -> "진행 중인 진단을 먼저 종료해 주세요."
     "VISIBLE_UI_REQUIRED" -> "앱 화면에서 직접 켜 주세요."
-    "BLE_DETECTION_USER_STOP_REQUIRES_START" -> "OS에서 중지된 서비스예요. 끈 뒤 앱 화면에서 다시 켜 주세요."
-    "OBSERVATION_FGS_BACKGROUND_START_DENIED" -> "OS가 백그라운드 시작을 제한했어요. 끈 뒤 앱 화면에서 다시 켜 주세요."
-    "OBSERVATION_FGS_START_FAILED", "OBSERVATION_FGS_START_TIMEOUT", "OBSERVATION_FGS_SECURITY_DENIED" ->
-        "서비스 시작에 실패했어요. 설정을 확인한 뒤 다시 켜 주세요."
-    "BLE_DETECTION_PREFERENCE_FAILED" -> "서비스 사용 설정을 저장하지 못했어요."
-    "CDM_UNSUPPORTED", "CDM_UNAVAILABLE" -> "이 기기에서 차량 등록 서비스를 사용할 수 없어요."
+    "USER_STOP" -> "이전 종료 기록이 있어요. 앱 화면에서 다시 켜 주세요."
+    "SETTINGS_READ_FAILED", "SETTINGS_WRITE_FAILED" -> "서비스 사용 설정을 저장하지 못했어요."
     else -> "설정 확인이 필요해요 ($reason)."
 }

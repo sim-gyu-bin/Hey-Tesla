@@ -1,8 +1,38 @@
 # Hey Tesla
 
-**인증된 차량 연결과 신선한 주차(P) 상태에서 사용하는 Android 네이티브 음성 프렁크 앱.** v76(0.76.0)은 UWB·좌표 거리/방향을 제거하고 연결 기반 제품 경로로 전환한다. BLE 신호나 연결은 거리·차량 밖 위치·화자 신원을 보장하지 않는다.
+**공식 Tesla 폰 키 근접 감지 + 음성 인식("프렁크 열어줘") + 직접 Tesla Fleet API 호출 기반 Android 네이티브 핸즈프리 프렁크 앱 (`1.0.0`, `versionCode = 102`).**
 
-> 현재 계약은 [인증된 수면 상태의 단발 BLE 깨움](wiki/Tesla-Integration.md#v80-인증된-수면-상태의-단발-ble-깨움)과 [기존 검증 모델 연결](wiki/Tesla-Integration.md#v78-검증-모델-연결), 소스·설치본·저장 ON/OFF·검증 수치는 [기기 검증 단일 정본](wiki/Device-Validation.md#현재-소스설치검증-상태)을 따른다. 구현을 실차 성공으로 표시하지 않는다. 과거 UWB 실측·REA·로그는 역사 자료이며 현재 사용 조건이 아니다.
+> **v1.0.0 전환**: 기존 자체 BLE 스캔·직접 GATT 연결 코드를 전면 제거하고(`archive/ble-v0.101.0` 브랜치에 보관), **BLE 스캔 0회 · 자체 GATT 연결 0회 · 중계 서버 0대** 구조로 전환했다. 현재 소스·설치본·검증 수치는 [기기 검증 단일 정본](wiki/Device-Validation.md#현재-소스설치검증-상태)을 따른다. 호스트 빌드·테스트 통과는 실차 검증 완료를 뜻하지 않는다.
+
+```mermaid
+flowchart TD
+    A["차량 접근 · 공식 Tesla 앱 폰 키 연결"] --> B["스캔 없는 근접 감지 (알림 리스너 + ACL LE 보조)"]
+    B --> C["1.5초 디바운스 · 토큰 사전 갱신(wake 없음)"]
+    C --> D["VoiceInteractionService → 마이크 FGS · 음성 대기"]
+    D --> E["OpenAI gpt-live-transcribe (음영 시 로컬 Zipformer)"]
+    E --> F["정확 명령 '프렁크 열어줘' 인정 · 오디오 실제 해제"]
+    F --> G["Fleet API vehicle_data 주차(P) 확인 · 수면 시 최대 1회 wake"]
+    G --> H["Bolt SDK 3.1.5 + AndroidKeyStore P-256 서명 프렁크 개방 (무재시도)"]
+```
+
+## 핵심 구성 (v1.0.0)
+
+| 영역 | 구현 |
+| --- | --- |
+| 근접 감지 (`proximity/`) | `TeslaNotificationListener` (`com.teslamotors.tesla` 폰 키 알림) + `BluetoothAclReceiver`(`TRANSPORT_LE` 전용) + `GattConnectionInspector`(읽기 전용) + `ProximityCoordinator`(1.5s 디바운스 / 30s 쿨다운) |
+| 차량 제어 (`fleet/`) | `com.boltfortesla:tesla-fleet-sdk-kotlin-android:3.1.5`, `AndroidKeyStore` EC P-256(`PURPOSE_AGREE_KEY`) `SharedSecretFetcher`, PKCE OAuth + Refresh Token Rotation, `RetryConfig(maxRetries = 0)` |
+| 음성 파이프라인 (`speech/product/`) | 기존 `"프렁크 열어줘"` 1종, `AssistantService` + `ProductMicrophoneService`, OpenAI `gpt-live-transcribe` 온라인 우선 + `sherpa-onnx` 로컬 Zipformer 폴백, Silero VAD + Option A 가드, 주머니 진동 안내 |
+| 외부 요구사항 | **중계 서버 없음.** 정적 공개키 파일(`https://<도메인>/.well-known/appspecific/com.tesla.3p.public-key.pem`)만 호스팅 |
+
+## 빌드와 검증
+
+```sh
+python3 tools/prepare_sherpa_ko.py
+JAVA_HOME='/Applications/Android Studio.app/Contents/jbr/Contents/Home' \
+  ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
+```
+
+> 아래는 과거 BLE 버전 기록이다.
 >
 > 제품 자동 음성은 기존 튜닝 sherpa-onnx 한국어 zipformer를 사용한다. Android 온디바이스 `SpeechRecognizer`는 수동 진단·별도 수동 프렁크에 유지하며 제품 fallback이 아니다. 비교진단의 인식 결과로 차량을 제어하지 않는다.
 >

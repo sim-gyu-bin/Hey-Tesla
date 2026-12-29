@@ -49,11 +49,11 @@ fi
 
 # Gradle --info 전체 출력 대신 고정 형식의 비민감 상태만 노출한다.
 printf '%-25s %-12s %-26s %-16s %7s %6s %6s %s\n' \
-  CASE ENGINE GUARD FALLBACK MS ACTION BODY RESULT
+  CASE ENGINE GUARD FALLBACK MS ACTION ACK RESULT
 set +e
 ./gradlew :app:testDebugUnitTest --tests 'com.heytesla.app.e2e.TeslaVoiceLiveE2ETest' \
   --rerun-tasks --info --console=plain 2>&1 | awk '
-  /^[[:space:]]*VOICE_E2E [A-Z0-9_]+ engine=(NONE|OPENAI_LIVE|ZIPFORMER) guard=[A-Z_]+ fallback=[A-Z_]+ ms=-?[0-9]+ action=[0-9]+ body=(true|false) (PASS|FAIL) stage=[A-Z_]+$/ {
+  /^[[:space:]]*VOICE_E2E [A-Z0-9_]+ engine=(NONE|OPENAI_LIVE|ZIPFORMER) guard=[A-Z_]+ fallback=[A-Z_]+ ms=-?[0-9]+ action=[0-9]+ ack=(true|false) (PASS|FAIL) stage=[A-Z_]+$/ {
     for (i=3; i<=8; i++) sub(/^[a-z]+=/, "", $i)
     printf "%-25s %-12s %-26s %-16s %7s %6s %6s %s (%s)\n", $2,$3,$4,$5,$6,$7,$8,$9,$10
     if ($2 !~ /^EXTRA_/) seen++

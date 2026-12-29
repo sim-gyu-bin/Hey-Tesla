@@ -1,10 +1,26 @@
 # Android 네이티브 아키텍처
 
-> 현재 아키텍처는 [v80 인증된 수면 상태의 단발 BLE 깨움](Tesla-Integration.md#v80-인증된-수면-상태의-단발-ble-깨움)과 [v78 검증 모델 연결](Tesla-Integration.md#v78-검증-모델-연결)을 따른다. 기존 v76/v78 본문과 UWB·좌표 역사 절은 당시 근거이며 제거된 클래스·경로의 현존 소스 목록이 아니다. 현재 버전·설치·저장 ON/OFF·실행검증 수치는 [기기 검증 단일 정본](Device-Validation.md#현재-소스설치검증-상태)에만 둔다. 최신 실행 결과는 기기 검증 정본을 따르며 실차는 미검증이고 v79 sleep 원인·실차 해결은 미확정이다.
->
-> 이 문서는 현재 구현과 과거 이력을 구분한다. v0.50 전환 당시 소스는 **`0.50.0-probe`**(`versionCode=50`)로, v47~v49의 로컬 Moonshine STT(sherpa-onnx)를 제거하고 앱이 캡처한 16 kHz mono PCM을 Android 내장 온디바이스 `SpeechRecognizer`(ko-KR)에 `EXTRA_AUDIO_SOURCE` 파이프·segmented session으로 전달한다. 후보 중 하나라도 정확히 일치하면 수락하고, 점수 미제공(0.0 등)은 신뢰도 게이트를 생략한다. P·HANDOFF·명령 시간·안전 동의 게이트는 그대로이며 STT 일치는 차량 제어 허가가 아니다. v0.50 기기 smoke·사용자 발화 정확도·실차 성공은 미검증이다. 과거 `0.1.0`~`0.4.0-probe`의 한국어 시험 문장 일치 2회·무음 대조 `NO_MATCH(7)`·취소·해제 기록은 당시 **Android 시스템 음성 인식기** 직접 경로의 결과이며 v0.50 PCM 파이프 경로의 인식 성능 근거가 아니다. 실제 사용자 발화·음향 조건·네트워크 차단·자동 호출어·차량 접근·잠금·주머니 합격과 구분하며 상세 근거는 [검증 기록](Device-Validation.md)에 남긴다.
+> **v1.0.0 (`versionCode = 102`) 아키텍처 전환**: 자체 BLE 스캔(`:altbeacon`), 직접 GATT 연결, 수동 BLE 프로토콜/키 관리, CDM/위치 권한을 전면 제거하고 **스캔 없는 근접 감지(`proximity/`) + 기존 음성 파이프라인(`speech/product/`) + 중계 서버 없는 직접 Tesla Fleet API(`fleet/`, Bolt SDK `3.1.5`)** 단일 `:app` 모듈 구조로 전환했다. 기존 BLE 아키텍처는 `archive/ble-v0.101.0` 브랜치와 아래 역사 절에 보존한다. 현재 버전·설치·검증 수치는 [기기 검증 단일 정본](Device-Validation.md#현재-소스설치검증-상태)에만 둔다.
 
 [Wiki 홈](Home.md) · [요구사항](Requirements.md) · [상태 머신](State-Machine.md)
+
+## v1.0.0 스캔 없는 근접 + 직접 Fleet API 구조
+
+- **단일 모듈**: `:app`만 유지(`:altbeacon` 및 `*.proto` 제거). 의존성에 `com.boltfortesla:tesla-fleet-sdk-kotlin-android:3.1.5` 추가.
+- **`proximity/`**:
+  - `TeslaNotificationListener` (`NotificationListenerService`): Tesla 공식 앱(`com.teslamotors.tesla`)의 Phone Key 연결/해제 알림 변화만 비민감 분류(`TeslaNotificationParser`). 알림 원문 미저장·미로깅.
+  - `BluetoothAclReceiver` + `GattConnectionInspector`: `TRANSPORT_LE` ACL 이벤트 및 `getConnectedDevices(GATT)` 읽기 전용 보조 확인(차량 오디오 `TRANSPORT_BREDR` 무시, BLE 스캔 0회, `connectGatt` 0회).
+  - `ProximityCoordinator`: 1.5초 디바운스, 30초 이탈/완료 쿨다운, disarm/복원 시 과거 신호 미재생.
+- **`fleet/`**:
+  - `FleetVirtualKeyStore`: `AndroidKeyStore` EC P-256 (`PURPOSE_AGREE_KEY`) 하드웨어 키 관리, PEM 공개키 내보내기, Bolt SDK `SharedSecretFetcher`(`SHA-1(ECDH_X)[0..15]`).
+  - `FleetConfigStore` / `FleetTokenStore` / `FleetSessionCacheStore`: `no_backup/tesla-fleet-*.enc` AES-256-GCM 암호화 저장소(`ATOMIC_MOVE` + `fd.sync()`).
+  - `FleetOAuthClient` + `FleetCallbackActivity`: PKCE(`S256`) + 단일 `Mutex` Refresh Token Rotation + 15분 전 사전 갱신 + `POST /api/1/partner_accounts` 도메인 등록.
+  - `FleetFrunkController`: Bolt SDK 3.1.5 직접 호출, 공유 OkHttp `ConnectionPool`, 모든 차량 호출 `RetryConfig(maxRetries = 0)`(타임아웃 시 자동 재시도 금지), 명령 전 `vehicle_data` `drive_state` 주차 확인(`D`/`R`/`N`/이동/`ft!=0` 차단), 수면 시 명령 확정 후 5분당 최대 1회 `wake_up`, 세션 캐시 영속화.
+- **음성 파이프라인 유지**: Android 16 백그라운드 마이크 FGS 예외를 위해 `AssistantService`(`VoiceInteractionService`) + `ProductMicrophoneService` + `ProductVoiceController`("프렁크 열어줘" 1종, OpenAI `gpt-live-transcribe` 온라인 우선 + 로컬 `Zipformer` 폴백, Silero VAD + Option A 가드, 주머니 진동 안내)를 그대로 재사용한다.
+
+## 과거 BLE 아키텍처 (v0.50–v0.101 역사 기록)
+
+> 아래 내용은 BLE 직접 제어 시점의 역사 기록이며 v1.0.0 현존 소스 목록이 아니다.
 
 ## v99 음성 모델 수명
 

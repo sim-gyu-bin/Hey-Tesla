@@ -4,11 +4,19 @@
 
 ## 문서 상태와 범위
 
-현재 제품 동작은 아래 **v80 인증된 수면 상태의 단발 BLE 깨움과 v78 검증 모델 연결**을 따르며, v81의 wake 직후 HELLO 재송신·v82의 인증 DRIVE 진단·v83의 초기 INVALID 제한 재조회·v84의 lease별 모델 준비·v86의 자동 결과 보관·v92의 발화 확인과 후행 검사를 적용한다. v85 별도 텍스트 저장 동의는 제거했고 당시 계약은 역사로 보존한다. 현재 버전·설치 차이·저장 ON/OFF·실행검증 수치는 [기기 검증 단일 정본](Device-Validation.md#현재-소스설치검증-상태)에만 둔다. 소스 구현·설치를 실제 발화/잠금·실차 개방 성공으로 승격하지 않는다.
+**v1.0.0 (`versionCode = 102`)**은 기존 자체 BLE 스캔·직접 GATT 연결 방식을 전면 제거하고, **스캔 없는 공식 앱 폰 키 근접 감지 + 중계 서버 없는 직접 Tesla Fleet API(`com.boltfortesla:tesla-fleet-sdk-kotlin-android:3.1.5`)**로 전환했다. 기존 BLE 연동 기록(v76–v101)은 아래 역사 절과 `archive/ble-v0.101.0` 브랜치에 보존한다. 현재 버전·설치 차이·검증 수치는 [기기 검증 단일 정본](Device-Validation.md#현재-소스설치검증-상태)에만 둔다.
 
-로컬 BLE·기존 앱 키·Kotlin/Compose·Coroutines/StateFlow 기반을 유지한다. 일반 음성 진단의 `DryRunVehicleGateway`와 실제 제품 프렁크 경로는 별개이며 실패를 mock 성공으로 바꾸지 않는다. Fleet/OAuth·서버·결제는 필수 조건이 아니고 별도 승인할 선택 경로다. AndroidKeyStore 개인키를 추출하거나 공식 앱 폰키를 가져오지 않는다.
+## v1.0.0 BLE 제거 · 스캔 없는 근접 · 직접 Tesla Fleet API
 
-공개 문서는 자체 구현의 계약·관측과 공개 표준·SDK를 설명한다. 제3자 APK에서 추출한 코드·캡처·분석 번들은 포함하지 않는다. 과거 정적 비교의 요약은 공식 공개 API 계약이나 실제 실행 검증으로 해석하지 않는다.
+- **BLE 스캔 0회 · GATT 연결 0회**: Tesla 공식 앱 Phone Key와의 BLE/GATT 간섭을 원천 제거하기 위해 자체 BLE 스캔(`:altbeacon`), `connectGatt()`, CDM/위치 권한을 모두 삭제했다.
+- **스캔 없는 근접 감지**: 1차로 `NotificationListenerService`가 `com.teslamotors.tesla`의 Phone Key 연결/해제 알림 변화를 관찰하고, 2차로 `BluetoothAclReceiver`(`TRANSPORT_LE` 전용, 오디오 `TRANSPORT_BREDR` 제외)와 `BluetoothManager.getConnectedDevices(GATT)`로 보조 확인한다. 근접 신호는 음성 대기 트리거일 뿐 차량 제어 권한이 아니다.
+- **중계 서버 0대 직접 Fleet API**: 앱 내부 `AndroidKeyStore` EC P-256(`PURPOSE_AGREE_KEY`) 가상 키로 `SharedSecretFetcher`(`SHA-1(ECDH_X)[0..15]`)를 구현해 Bolt SDK 3.1.5에서 직접 `signed_command` 서명을 수행한다. 외부에는 정적 공개키 파일(`https://<도메인>/.well-known/appspecific/com.tesla.3p.public-key.pem`)만 호스팅한다.
+- **안전·비용 계약**:
+  - 접근 시에는 OAuth 토큰 사전 갱신만 병렬 수행하고 `wake_up`을 호출하지 않는다.
+  - 음성 명령("프렁크 열어줘" 1종) 인정 및 오디오 실제 정리 완료 후 `vehicle_data`(`drive_state`, `vehicle_state`)로 주차 상태(`D`/`R`/`N`/이동/`ft!=0` 차단)를 확인한다.
+  - 수면(HTTP 408) 시 명령 확정 후 5분당 최대 1회만 `wake_up`을 수행한다.
+  - 모든 차량 API 호출에 `RetryConfig(maxRetries = 0)`을 적용하고, OkHttp Interceptor로 Bolt SDK 내부 예외 덮어쓰기를 보완해 타임아웃 시 `TIMEOUT_UNKNOWN`으로 종료하며 절대 자동 재시도하지 않는다.
+  - OAuth 토큰 회전(`Refresh Token Rotation`)은 단일 `Mutex` + `ATOMIC_MOVE` + `fd.sync()`로 보호하며 401/403/`invalid_grant`에서는 fail-closed로 재로그인을 요구한다.
 
 ## v101 세션 응답 대기와 후행 구간 전사
 

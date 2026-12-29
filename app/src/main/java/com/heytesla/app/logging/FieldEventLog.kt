@@ -1,27 +1,15 @@
 package com.heytesla.app.logging
 
-import com.heytesla.app.diagnostics.BleCandidateDiagnostics
-import com.heytesla.app.diagnostics.BleCandidateDiagnosticsJson
-import com.heytesla.app.diagnostics.BleTrialSummary
-import com.heytesla.app.diagnostics.BleTrialSummaryJson
+import com.heytesla.app.logging.legacy.*
 import com.heytesla.app.diagnostics.SpeechTrialSummary
 import com.heytesla.app.diagnostics.SpeechTrialSummaryJson
-import com.heytesla.app.diagnostics.TeslaApproachReadSummary
-import com.heytesla.app.diagnostics.TeslaApproachReadSummaryJson
-import com.heytesla.app.vehicle.detection.BleEventEvidence
 import com.heytesla.app.vehicle.frunk.FrunkVoiceRecognition
 import com.heytesla.app.vehicle.frunk.FrunkVoiceRecognitionResult
-import com.heytesla.app.vehicle.key.TeslaKeyStage
 import com.heytesla.app.logging.legacy.VehicleNavigationObservation
 import com.heytesla.app.logging.legacy.VehicleNavigationObservationJson
 import com.heytesla.app.logging.legacy.VehicleNavigationObservationReason
 import com.heytesla.app.logging.legacy.VehicleNavigationObservationStatus
 import com.heytesla.app.logging.legacy.VehicleNavigationRxDisposition
-import com.heytesla.app.vehicle.protocol.TeslaBleAuthEvidence
-import com.heytesla.app.vehicle.connection.TeslaGattDeadlineCause
-import com.heytesla.app.vehicle.connection.TeslaGattEvent
-import com.heytesla.app.vehicle.connection.TeslaGattObservation
-import com.heytesla.app.vehicle.connection.TeslaConnectionStage
 import com.heytesla.app.speech.product.ProductVoiceStage
 import com.heytesla.app.speech.product.ProductVoiceDiagnostic
 
@@ -141,7 +129,6 @@ data class FieldLogStatus(
  *
  * [speechTrial]은 회차를 끝내는 그 행에만 붙는 상세요약이다. 시작·게이트·다른 사건 행은 null이므로
  * 직전 회차 값이 다음 행으로 이어지지 않는다. 요약도 문자열 allowlist와 유한한 신뢰도만 통과시킨다.
- * [bleTrial]도 해당 사건의 회차 증거만 담는다. 없는 행은 null이고 다른 회차 값을 자동 재사용하지 않는다.
  * [teslaApproachRead]는 현재 접근의 읽기 관측만 담는다. 단계 행은 최종 완료를 뜻하지 않는다.
  */
 data class FieldRecord(
@@ -154,14 +141,10 @@ data class FieldRecord(
     val state: Map<String, Any?>,
     val speechTrial: SpeechTrialSummary? = null,
     val version: Int = FIELD_LOG_RECORD_VERSION,
-    val bleTrial: BleTrialSummary? = null,
-    val bleEvidence: BleEventEvidence? = null,
-    val teslaApproachRead: TeslaApproachReadSummary? = null,
-    val candidateDiagnostics: BleCandidateDiagnostics? = null,
     val frunkVoiceRecognition: FrunkVoiceRecognitionResult? = null,
     val navigationObservation: VehicleNavigationObservation? = null,
-    val connectionObservation: TeslaGattObservation? = null,
     val productVoiceDiagnostic: ProductVoiceDiagnostic? = null,
+    val fleet: com.heytesla.app.fleet.FleetMetric? = null,
 )
 
 /** JSON `state` 객체에 쓸 수 있는 키. 여기 없는 키는 인코딩 단계에서 버린다. */
@@ -320,7 +303,7 @@ object FieldStateKeys {
         UWB_RX_INPUT_KIND to setOf("ROUTABLE_MESSAGE", "RAW_FIRA", "WRAPPED_PLAINTEXT", "ENCRYPTED_RESPONSE"),
         UWB_RX_AEAD to setOf("NOT_ATTEMPTED", "VERIFIED", "FAILED"),
         UWB_RX_FIRA_KIND to setOf("REQUEST", "STOP", "UNRECOGNIZED", "INVALID"),
-        UWB_RX_AUTH_EVIDENCE to TeslaBleAuthEvidence.entries.map { it.name }.toSet(),
+        UWB_RX_AUTH_EVIDENCE to authEvidence,
         UWB_RX_DISPOSITION to setOf("DOMAIN_MISMATCH", "ROUTE_MISMATCH", "REQUEST_UUID_MISMATCH",
             "ACK_WAITING", "SESSION_INFO_INVALID", "SESSION_INFO_AUTH_REJECTED", "SESSION_READY",
             "STATUS_VERIFIED", "STATUS_INCOMPLETE", "RESPONSE_REJECTED", "RESPONSE_INVALID",
@@ -434,7 +417,11 @@ object FieldStateKeys {
  */
 object FieldEvents {
     private val fixedCodes = setOf(
-        ProductVoiceDiagnosticJson.EVENT,
+        ProductVoiceDiagnosticJson.EVENT, "FLEET_METRIC", "PHONE_KEY_CONNECTED", "PHONE_KEY_DISCONNECTED",
+        "LE_CONNECTED", "LE_DISCONNECTED", "PROXIMITY_ENTER", "PROXIMITY_LEAVE", "FLEET_ON", "FLEET_OFF",
+        "FLEET_OAUTH_SIGNED_IN", "FLEET_OAUTH_FAILED", "FLEET_SIGNED_OUT",
+        "PROXIMITY_DEPARTED", "PROXIMITY_COOLDOWN", "PROXIMITY_ACCESS_REQUIRED",
+        "FLEET_CONFIG_REQUIRED", "FLEET_LOGIN_REQUIRED",
         "PRODUCT_VOICE_CONSENT_GRANTED",
         "PRODUCT_VOICE_CONSENT_REVOKED",
         "PRODUCT_VOICE_START_REQUESTED",
@@ -876,7 +863,7 @@ internal object FieldJson {
         "UWB_VIN_SNAPSHOT_CHANGED", "RANGING_PERMISSION_REQUIRED", "RANGING_PERMISSION_DENIED",
         "UI_PAUSED", "UI_DESTROYED", "DIAGNOSTICS_HIDDEN", "USER_STOP",
     )
-    fun encode(record: FieldRecord): String = buildString(if (record.teslaApproachRead == null && record.candidateDiagnostics == null) 384 else 4096) {
+    fun encode(record: FieldRecord): String = buildString(512) {
         append("{\"version\":").append(record.version)
         append(",\"processId\":").append(quote(record.processId))
         append(",\"trialId\":").append(record.trialId?.let { quote(it) } ?: "null")
@@ -891,14 +878,7 @@ internal object FieldJson {
                 record.version >= 22 && record.event == FrunkVoiceRecognition.EVENT
             }?.let { FrunkVoiceRecognition.encode(it) } ?: "null",
         )
-        append(",\"bleTrial\":").append(record.bleTrial?.let { BleTrialSummaryJson.encode(it) } ?: "null")
-        append(",\"bleEvidence\":").append(record.bleEvidence?.encode() ?: "null")
-        append(",\"teslaApproachRead\":").append(record.teslaApproachRead?.let {
-            TeslaApproachReadSummaryJson.encode(it, it.responseDisposition?.takeUnless { disposition ->
-                record.version < 29 && disposition == "RESPONSE_BEFORE_START"
-            })
-        } ?: "null")
-        append(",\"candidateDiagnostics\":").append(record.candidateDiagnostics?.let { BleCandidateDiagnosticsJson.encode(it) } ?: "null")
+        append(",\"bleTrial\":null,\"bleEvidence\":null,\"teslaApproachRead\":null,\"candidateDiagnostics\":null")
         append(",\"navigationObservation\":").append(
             record.navigationObservation?.takeIf {
                 record.version >= 28 && record.event == VehicleNavigationObservation.EVENT
@@ -913,12 +893,10 @@ internal object FieldJson {
                 })
             } ?: "null",
         )
-        append(",\"connectionObservation\":")
-        val connection = record.connectionObservation
-        if (record.version >= 34 && record.event == "TESLA_CONNECTION_GATT_OBSERVATION" && connection != null) {
-            ConnectionObservationJson.appendTo(this, connection, record.elapsedRealtimeMs, record.version)
-        } else {
-            append("null")
+        append(",\"connectionObservation\":null")
+        record.fleet?.let { metric ->
+            append(",\"fleet\":{\"step\":").append(quote(metric.step.name))
+            append(",\"elapsedMs\":").append(metric.elapsedMs.coerceAtLeast(0)).append('}')
         }
         if (record.version >= 39) {
             append(",\"productVoiceDiagnostic\":")
@@ -1121,7 +1099,7 @@ internal object FieldJson {
             return if (value is String && value in historicalUwbStages) quote(value) else "null"
         }
         if (key == FieldStateKeys.UWB_REASON) {
-            return if (value is String && (value in uwbReasons || BleTrialSummaryJson.isAllowedReason(value))) quote(value) else "null"
+            return if (value is String && (value in uwbReasons || HistoricalReasons.isAllowedReason(value))) quote(value) else "null"
         }
         if (key == FieldStateKeys.UWB_LAST_DISTANCE_METERS) {
             return if (value is Double && value.isFinite() && value >= 0.0) value.toString() else "null"
@@ -1151,7 +1129,7 @@ internal object FieldJson {
             is Int -> value.toString()
             is Long -> value.toString()
             is String -> if (
-                if (key == FieldStateKeys.BLE_FIELD_TRIAL_STOP_REASON) BleTrialSummaryJson.isAllowedReason(value)
+                if (key == FieldStateKeys.BLE_FIELD_TRIAL_STOP_REASON) HistoricalReasons.isAllowedReason(value)
                 else FieldEvents.isAllowed(value)
             ) quote(value) else "null"
             else -> "null"

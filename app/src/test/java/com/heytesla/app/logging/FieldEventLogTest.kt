@@ -1,16 +1,11 @@
 package com.heytesla.app.logging
 
+import com.heytesla.app.logging.legacy.*
 import com.heytesla.app.diagnostics.SpeechTrialSummary
-import com.heytesla.app.diagnostics.TeslaApproachReadSummary
 import com.heytesla.app.speech.SpeechCommandDecision
-import com.heytesla.app.vehicle.detection.BleEventEvidence
-import com.heytesla.app.vehicle.detection.BleEvidenceKind
 import com.heytesla.app.vehicle.frunk.FrunkVoiceRecognition
 import com.heytesla.app.vehicle.frunk.FrunkVoiceRecognitionCandidate
 import com.heytesla.app.vehicle.frunk.FrunkVoiceRecognitionResult
-import com.heytesla.app.vehicle.key.TeslaKeyStage
-import com.heytesla.app.vehicle.connection.TeslaGattEvent
-import com.heytesla.app.vehicle.connection.TeslaConnectionStage
 import com.heytesla.app.speech.product.ProductVoiceStage
 import com.heytesla.app.speech.product.ProductVoiceDiagnostic
 import com.heytesla.app.logging.legacy.VehicleNavigationObservation
@@ -19,12 +14,6 @@ import com.heytesla.app.logging.legacy.VehicleNavigationObservationReason
 import com.heytesla.app.logging.legacy.VehicleNavigationObservationStatus
 import com.heytesla.app.logging.legacy.VehicleNavigationAuthEvidence
 import com.heytesla.app.logging.legacy.VehicleNavigationRxDisposition
-import com.heytesla.app.vehicle.connection.TeslaGattObservation
-import com.heytesla.app.vehicle.connection.TeslaGattDeadlineCause
-import com.heytesla.app.vehicle.protocol.TeslaBleResponseObservation
-import com.heytesla.app.vehicle.protocol.TeslaBleRxStep
-import com.heytesla.app.vehicle.protocol.TeslaBleRxAead
-import com.heytesla.app.vehicle.protocol.TeslaBleRxInputKind
 
 import org.junit.Assert.*
 import org.junit.Test
@@ -155,307 +144,6 @@ class FieldEventLogTest {
         assertTrue(rows[2].contains("\"productVoiceDiagnostic\":null"))
         assertEquals(38L, sink.status().rejected)
     }
-
-    @Test fun connectionObservationDoesNotTurnSixNotificationsOrSdkAcceptanceIntoAuthentication() {
-        val file = newFile()
-        val sink = startSink(file)
-        val handshake = connectionObservationFixture().copy(
-            rxResponse = TeslaBleResponseObservation("REQUEST_UUID_MISMATCH", 3,
-                requestUuidPresent = true, requestUuidMatches = false,
-                step = TeslaBleRxStep.WAITING, aead = TeslaBleRxAead.NOT_ATTEMPTED),
-            write = TeslaApproachReadSummary(writeSequence = 1, writeRequestStatus = 0,
-                writeRequestedElapsedMs = 150, writeReturnedElapsedMs = 151),
-        )
-        assertTrue(sink.enqueue(record("TESLA_CONNECTION_GATT_OBSERVATION").copy(connectionObservation = handshake)))
-        val readTimeout = handshake.copy(stage = TeslaKeyStage.READING_STATUS, event = TeslaGattEvent.STAGE,
-            deadlineCause = TeslaGattDeadlineCause.PROTOCOL_STAGE, rxResponse = null,
-            rxProtocolObservedElapsedMs = null)
-        assertTrue(sink.enqueue(record("TESLA_CONNECTION_GATT_OBSERVATION").copy(connectionObservation = readTimeout)))
-        assertTrue(sink.sync())
-        val rows = file.readLines()
-        assertTrue(rows[0].contains("\"stage\":\"HANDSHAKING\""))
-        assertTrue(rows[0].contains("\"rxNotificationCount\":6,\"rxFrameCount\":2,\"rxProtocolCount\":1"))
-        assertTrue(rows[0].contains("\"requestUuidMatches\":false"))
-        assertTrue(rows[0].contains("\"aead\":\"NOT_ATTEMPTED\",\"authEvidence\":null"))
-        assertTrue(rows[0].contains("\"writeRequestStatus\":0"))
-        assertTrue(rows[0].contains("\"writeCallbackStatus\":null"))
-        assertFalse(rows[0].contains("STATUS_VERIFIED"))
-        assertTrue(rows[1].contains("\"stage\":\"READING_STATUS\""))
-        assertTrue(rows[1].contains("\"deadlineCause\":\"PROTOCOL_STAGE\""))
-        assertTrue(rows[1].contains("\"rxResponse\":null"))
-        assertFalse(rows[1].contains("REQUEST_UUID_MISMATCH"))
-        for (cause in TeslaGattDeadlineCause.entries) {
-            val row = FieldJson.encode(record("TESLA_CONNECTION_GATT_OBSERVATION").copy(
-                connectionObservation = readTimeout.copy(deadlineCause = cause)))
-            assertTrue(row.contains("\"deadlineCause\":\"${cause.name}\""))
-        }
-    }
-
-    @Test fun connectionFrunkTerminalDispositionsArePreservedOnlySinceSchema35WithoutOpeningInference() {
-        val replies = listOf(
-            "FRUNK_ACKNOWLEDGED" to TeslaBleRxAead.VERIFIED,
-            "FRUNK_UNCONFIRMED" to TeslaBleRxAead.NOT_ATTEMPTED,
-            "FRUNK_UNCONFIRMED" to TeslaBleRxAead.VERIFIED,
-        )
-        val file = newFile()
-        val sink = startSink(file)
-        for ((index, reply) in replies.withIndex()) {
-            val (disposition, aead) = reply
-            val observation = connectionObservationFixture().copy(
-                stage = TeslaKeyStage.READING_STATUS, event = TeslaGattEvent.PROTOCOL,
-                rxProtocolCount = index.toLong() + 1,
-                rxResponse = TeslaBleResponseObservation(disposition, 2,
-                    step = TeslaBleRxStep.FRUNK_RESULT, aead = aead),
-            )
-            val current = record("TESLA_CONNECTION_GATT_OBSERVATION").copy(
-                version = 35, connectionObservation = observation)
-            assertTrue(sink.enqueue(current))
-            assertTrue(sink.enqueue(current.copy(version = 34)))
-            for (version in 1..33) {
-                val historical = FieldJson.encode(current.copy(version = version))
-                assertTrue(historical.contains("\"connectionObservation\":null"))
-                assertFalse(historical.contains(disposition))
-            }
-        }
-        assertTrue(sink.sync())
-        val rows = file.readLines()
-        assertEquals(2 * replies.size, rows.size)
-        for ((index, reply) in replies.withIndex()) {
-            val (disposition, aead) = reply
-            val current = rows[2 * index]
-            val historical = rows[2 * index + 1]
-            assertTrue(current.contains("\"disposition\":\"$disposition\""))
-            assertTrue(historical.contains("\"disposition\":null"))
-            assertFalse(historical.contains(disposition))
-            for (row in listOf(current, historical)) {
-                assertTrue(row.contains("\"step\":\"FRUNK_RESULT\""))
-                assertTrue(row.contains("\"aead\":\"${aead.name}\""))
-                assertTrue(row.contains("\"rxProtocolCount\":${index + 1}"))
-                assertFalse(row.contains("\"frunkOpenObserved\":true"))
-                assertFalse(row.contains("\"frunkCommandSent\":true"))
-                assertFalse(row.contains("\"authEvidence\":\"ACKNOWLEDGED\""))
-            }
-        }
-    }
-
-    @Test fun connectionObservationPrivacyBoundaryRejectsUnknownStringsAndUncorrelatedSuccess() {
-        val secret = "PRIVATE-RAW-VIN-MAC-UUID-KEY-TRANSCRIPT"
-        val observation = connectionObservationFixture().copy(
-            connectAction = secret,
-            rxResponse = TeslaBleResponseObservation(secret, 3, fromKind = secret, toKind = secret,
-                payloadKind = secret, domainMismatchReason = secret,
-                requestUuidPresent = false, requestUuidMatches = true,
-                toPresent = false, toRouteMatches = true,
-                signedStatusPresent = false, signedMessageFault = 0, operationStatus = 0,
-                driveShiftState = secret, driveTimestampStatus = secret),
-            write = TeslaApproachReadSummary(writeException = secret, reason = secret,
-                gear = secret, driveSourceWallMs = 9876543212345L, responseFromKind = secret),
-        )
-        val file = newFile()
-        val sink = startSink(file)
-        assertTrue(sink.enqueue(record("TESLA_CONNECTION_GATT_OBSERVATION").copy(connectionObservation = observation)))
-        assertTrue(sink.sync())
-        val row = file.readText()
-        assertFalse(row.contains(secret))
-        assertFalse(row.contains("9876543212345"))
-        for (key in listOf("connectAction", "disposition", "fromKind", "toKind", "payloadKind",
-            "domainMismatchReason", "requestUuidMatches", "toRouteMatches", "signedMessageFault",
-            "operationStatus", "writeException", "driveShiftState", "driveTimestampStatus")) {
-            assertTrue(key, row.contains("\"$key\":null"))
-        }
-        for (key in listOf("firaKind", "bodySummary", "requestCorrelation", "driveSourceWallMs",
-            "gear", "reason", "uwbGattStage", "uwbRxDisposition")) {
-            assertFalse(key, row.contains("\"$key\":"))
-        }
-    }
-
-    @Test fun connectionDomain2SleepStatusIsDiagnosticEnumOnlySinceSchema36() {
-        val observation = connectionObservationFixture().copy(
-            rxResponse = TeslaBleResponseObservation("DOMAIN_MISMATCH", 3, fromPresent = true,
-                fromKind = "DOMAIN", fromDomain = 2, domainMismatchReason = "DOMAIN_DIFFERENT",
-                domainMismatchVcsecSleepStatus = 2, step = TeslaBleRxStep.WAITING))
-        val current = record("TESLA_CONNECTION_GATT_OBSERVATION").copy(version = 36, connectionObservation = observation)
-        assertTrue(FieldJson.encode(current).contains("\"domainMismatchVcsecSleepStatus\":2"))
-        assertFalse(FieldJson.encode(current.copy(version = 35)).contains("domainMismatchVcsecSleepStatus"))
-        for (value in listOf(-1, 3, 99)) {
-            val invalid = current.copy(connectionObservation = observation.copy(
-                rxResponse = observation.rxResponse!!.copy(domainMismatchVcsecSleepStatus = value)))
-            assertTrue(FieldJson.encode(invalid).contains("\"domainMismatchVcsecSleepStatus\":null"))
-        }
-        assertTrue(FieldEvents.isAllowed("TESLA_CONNECTION_SESSION_RETRANSMIT"))
-    }
-
-    @Test fun connectionDriveDiagnosticsRequireEveryAuthenticatedCorrelationBoundarySinceSchema37() {
-        val verified = TeslaBleResponseObservation("STATUS_VERIFIED", 3,
-            fromPresent = true, fromKind = "DOMAIN", fromDomain = 3,
-            toPresent = true, toKind = "ROUTING_ADDRESS",
-            requestUuidPresent = true, requestUuidMatches = true, toRouteMatches = true,
-            inputKind = TeslaBleRxInputKind.ENCRYPTED_RESPONSE, aead = TeslaBleRxAead.VERIFIED,
-            step = TeslaBleRxStep.COMPLETE, driveShiftState = "P", driveTimestampStatus = "VALID")
-        fun row(response: TeslaBleResponseObservation, version: Int = 37) =
-            FieldJson.encode(record("TESLA_CONNECTION_GATT_OBSERVATION").copy(version = version,
-                connectionObservation = connectionObservationFixture().copy(rxResponse = response)))
-        for (shift in listOf("ABSENT", "EMPTY", "INVALID", "P", "R", "N", "D", "SNA", "UNRECOGNIZED")) {
-            for (timestamp in listOf("ABSENT", "INVALID", "NON_POSITIVE", "VALID")) {
-                val encoded = row(verified.copy(driveShiftState = shift, driveTimestampStatus = timestamp))
-                assertTrue(encoded.contains("\"driveShiftState\":\"$shift\""))
-                assertTrue(encoded.contains("\"driveTimestampStatus\":\"$timestamp\""))
-            }
-        }
-        for (version in 1..36) {
-            val historical = row(verified, version)
-            assertFalse(historical.contains("driveShiftState"))
-            assertFalse(historical.contains("driveTimestampStatus"))
-        }
-        val forged = listOf(
-            verified.copy(expectedDomain = 2),
-            verified.copy(fromPresent = false), verified.copy(fromPresent = null),
-            verified.copy(fromKind = "ROUTING_ADDRESS"), verified.copy(fromKind = null),
-            verified.copy(fromDomain = 2), verified.copy(fromDomain = null),
-            verified.copy(toPresent = false), verified.copy(toPresent = null),
-            verified.copy(toKind = "DOMAIN"), verified.copy(toKind = null),
-            verified.copy(requestUuidPresent = false), verified.copy(requestUuidPresent = null),
-            verified.copy(requestUuidMatches = false), verified.copy(requestUuidMatches = null),
-            verified.copy(toRouteMatches = false), verified.copy(toRouteMatches = null),
-            verified.copy(disposition = "STATUS_INCOMPLETE"),
-            verified.copy(disposition = "RESPONSE_REJECTED"),
-            verified.copy(step = null), verified.copy(inputKind = null), verified.copy(aead = null),
-        ) + TeslaBleRxStep.entries.filter { it != TeslaBleRxStep.COMPLETE }.map { verified.copy(step = it) } +
-            TeslaBleRxInputKind.entries.filter { it != TeslaBleRxInputKind.ENCRYPTED_RESPONSE }.map { verified.copy(inputKind = it) } +
-            TeslaBleRxAead.entries.filter { it != TeslaBleRxAead.VERIFIED }.map { verified.copy(aead = it) }
-        for (response in forged) {
-            val encoded = row(response)
-            assertTrue(response.toString(), encoded.contains("\"driveShiftState\":null"))
-            assertTrue(response.toString(), encoded.contains("\"driveTimestampStatus\":null"))
-        }
-        val secret = "PRIVATE-VIN-ADDRESS-KEY-ROUTE-UUID-PACKET-ABSOLUTE-TIME"
-        for (unsupported in listOf(null, "", "UNKNOWN", " P", "valid", secret)) {
-            val encoded = row(verified.copy(driveShiftState = unsupported, driveTimestampStatus = unsupported))
-            assertTrue(encoded.contains("\"driveShiftState\":null"))
-            assertTrue(encoded.contains("\"driveTimestampStatus\":null"))
-            assertFalse(encoded.contains(secret))
-        }
-        // 두 allowlist는 서로 독립적이지만 인증 경계는 공유한다.
-        assertTrue(row(verified.copy(driveShiftState = secret)).contains("\"driveTimestampStatus\":\"VALID\""))
-        assertTrue(row(verified.copy(driveTimestampStatus = secret)).contains("\"driveShiftState\":\"P\""))
-    }
-
-    @Test fun connectionObservationCannotCarryAcrossEventVersionOrMutableCurrentSnapshot() {
-        var current = connectionObservationFixture()
-        val captured = record("TESLA_CONNECTION_GATT_OBSERVATION").copy(connectionObservation = current)
-        current = current.copy(stage = TeslaKeyStage.READING_STATUS, rxNotificationCount = 99)
-        val file = newFile()
-        val sink = startSink(file)
-        assertTrue(sink.enqueue(captured))
-        assertTrue(sink.enqueue(record("TESLA_CONNECTION_STATE_CHANGED").copy(connectionObservation = current)))
-        assertTrue(sink.enqueue(record("TESLA_CONNECTION_GATT_OBSERVATION")))
-        for (version in 1..33) {
-            assertTrue(sink.enqueue(captured.copy(version = version)))
-        }
-        assertTrue(sink.sync())
-        val rows = file.readLines()
-        assertTrue(rows[0].contains("\"stage\":\"HANDSHAKING\""))
-        assertTrue(rows[0].contains("\"rxNotificationCount\":6"))
-        for (row in rows.drop(1)) {
-            assertTrue(row.contains("\"connectionObservation\":null"))
-            assertFalse(row.contains("\"rxNotificationCount\":"))
-        }
-    }
-
-    @Test fun connectionObservationRejectsImpossibleTimesCountsAndPreservesUnobservedVersusZero() {
-        val invalid = connectionObservationFixture().copy(
-            stageStartedElapsedMs = 99, connectIssuedElapsedMs = 200, connectReturnedElapsedMs = 199,
-            firstRxElapsedMs = 300, lastRxElapsedMs = 299,
-            descriptorCallbackElapsedMs = 4_322,
-            rxProtocolReceivedElapsedMs = 400, rxProtocolObservedElapsedMs = 399,
-            rxNotificationCount = -1, rxFrameCount = null, rxProtocolCount = 0,
-            rxNotificationFrameCount = 17, rxDecoderIncomplete = false,
-            write = TeslaApproachReadSummary(writeSequence = 0, writeBusyRetryCount = 5,
-                writeRequestedElapsedMs = 200, writeReturnedElapsedMs = 199,
-                writeCallbackElapsedMs = -1, writeDispatchElapsedMs = 199,
-                writePendingBefore = false, writeDispatchQueued = false),
-        )
-        val row = FieldJson.encode(record("TESLA_CONNECTION_GATT_OBSERVATION").copy(connectionObservation = invalid))
-        for (key in listOf("stageStartedElapsedMs", "connectReturnedElapsedMs", "lastRxElapsedMs",
-            "descriptorCallbackElapsedMs", "rxProtocolObservedElapsedMs", "rxNotificationCount",
-            "rxFrameCount", "rxNotificationFrameCount", "writeSequence", "writeBusyRetryCount",
-            "writeReturnedElapsedMs", "writeCallbackElapsedMs", "writeDispatchElapsedMs")) {
-            assertTrue(key, row.contains("\"$key\":null"))
-        }
-        assertTrue(row.contains("\"rxProtocolCount\":0"))
-        assertTrue(row.contains("\"rxDecoderIncomplete\":false"))
-        assertTrue(row.contains("\"writePendingBefore\":false"))
-        assertTrue(row.contains("\"writeDispatchQueued\":false"))
-        val missing = FieldJson.encode(record("TESLA_CONNECTION_GATT_OBSERVATION").copy(
-            connectionObservation = invalid.copy(write = null, rxProtocolCount = null)))
-        assertTrue(missing.contains("\"write\":null"))
-        assertTrue(missing.contains("\"rxProtocolCount\":null"))
-    }
-
-    @Test fun connectionObservationInvalidClockCannotProduceDurationsFromAnotherOperation() {
-        val base = connectionObservationFixture().copy(
-            connectIssuedElapsedMs = 200, connectReturnedElapsedMs = 201,
-            write = TeslaApproachReadSummary(writeSequence = 1, writeRequestedElapsedMs = 250,
-                writeReturnedElapsedMs = 251, writeCallbackElapsedMs = 252, writeDispatchElapsedMs = 250),
-        )
-        for (observation in listOf(
-            base.copy(operationStartedElapsedMs = -1),
-            base.copy(operationStartedElapsedMs = 4_322),
-            base.copy(observedElapsedMs = 99),
-            base.copy(observedElapsedMs = 4_322),
-        )) {
-            val row = FieldJson.encode(record("TESLA_CONNECTION_GATT_OBSERVATION").copy(
-                connectionObservation = observation))
-            for (key in listOf("observedElapsedMs", "stageStartedElapsedMs", "connectIssuedElapsedMs",
-                "connectReturnedElapsedMs", "rxProtocolReceivedElapsedMs", "rxProtocolObservedElapsedMs",
-                "writeRequestedElapsedMs", "writeReturnedElapsedMs", "writeCallbackElapsedMs", "writeDispatchElapsedMs")) {
-                assertTrue(key, row.contains("\"$key\":null"))
-            }
-            // 관측된 분모는 잘못된 시각 때문에 무수신·성공으로 바꾸지 않는다.
-            assertTrue(row.contains("\"rxNotificationCount\":6"))
-            assertTrue(row.contains("\"writeSequence\":1"))
-        }
-    }
-
-    @Test fun connectionObservationKeepsQueuedSdkRejectedAndCallbackFailureDistinct() {
-        val file = newFile()
-        val sink = startSink(file)
-        val queued = TeslaApproachReadSummary(writeSequence = 1, writeRequestedElapsedMs = 200,
-            writeDispatchQueued = true, writePendingBefore = false)
-        val rejected = queued.copy(writeDispatchQueued = false, writeDispatchElapsedMs = 201,
-            writeReturnedElapsedMs = 202, writeRequestStatus = 201, writeBusyRetryCount = 3)
-        val callbackFailed = rejected.copy(writeSequence = 2, writeRequestStatus = 0,
-            writeBusyRetryCount = 4, writeCallbackStatus = 133, writeCallbackElapsedMs = 203)
-        for (write in listOf(queued, rejected, callbackFailed)) {
-            assertTrue(sink.enqueue(record("TESLA_CONNECTION_GATT_OBSERVATION").copy(
-                connectionObservation = connectionObservationFixture().copy(event = TeslaGattEvent.WRITE,
-                    rxResponse = null, write = write))))
-        }
-        assertTrue(sink.sync())
-        val rows = file.readLines()
-        assertTrue(rows[0].contains("\"writeDispatchQueued\":true,\"writeDispatchElapsedMs\":null"))
-        assertTrue(rows[0].contains("\"writeRequestStatus\":null"))
-        assertTrue(rows[1].contains("\"writeRequestStatus\":201"))
-        assertTrue(rows[1].contains("\"writeBusyRetryCount\":3"))
-        assertTrue(rows[1].contains("\"writeCallbackStatus\":null"))
-        assertTrue(rows[2].contains("\"writeRequestStatus\":0"))
-        assertTrue(rows[2].contains("\"writeBusyRetryCount\":4"))
-        assertTrue(rows[2].contains("\"writeCallbackStatus\":133"))
-        for (row in rows) {
-            assertTrue(row.contains("\"rxResponse\":null"))
-            assertFalse(row.contains("STATUS_VERIFIED"))
-            assertFalse(row.contains("\"authEvidence\":\""))
-        }
-    }
-
-    /** 메인 host smoke가 같은 고정 fixture를 실제 runtime 이벤트에도 공급할 수 있다. */
-    internal fun connectionObservationFixture() = TeslaGattObservation(
-        stage = TeslaKeyStage.HANDSHAKING, event = TeslaGattEvent.PROTOCOL,
-        operationStartedElapsedMs = 100, stageStartedElapsedMs = 200, observedElapsedMs = 1_000,
-        connectAccepted = true, connectedObserved = true, subscriptionConfirmed = true,
-        rxNotificationCount = 6, rxFrameCount = 2, rxProtocolCount = 1,
-        rxProtocolReceivedElapsedMs = 900, rxProtocolObservedElapsedMs = 901,
-    )
 
     @Test fun productSnapshotUsesStrictEnumsBooleansAndFixedReasons() {
         val enums = mapOf(
@@ -728,38 +416,6 @@ class FieldEventLogTest {
             assertTrue(row.contains("\"uwbRxStep\":null"))
             assertTrue(row.contains("\"uwbRxDisposition\":null"))
         }
-    }
-
-    @Test fun ignoredSidecarAndApproachKeepDispositionSeparateFromAuthenticatedResults() {
-        val disposition = VehicleNavigationRxDisposition.fromCode("RESPONSE_BEFORE_START")
-        val navigation = VehicleNavigationObservation(
-            kind = VehicleNavigationObservationKind.SIDECAR_RX,
-            disposition = disposition, vehicleFixPresent = false,
-        )
-        val row = FieldJson.encode(record(VehicleNavigationObservation.EVENT).copy(navigationObservation = navigation))
-        assertTrue(row.contains("\"disposition\":\"RESPONSE_BEFORE_START\""))
-        assertTrue(row.contains("\"authEvidence\":null"))
-        assertTrue(row.contains("\"vehicleFixPresent\":false"))
-        val old = FieldJson.encode(record(VehicleNavigationObservation.EVENT).copy(
-            version = 28, navigationObservation = navigation))
-        assertTrue(old.contains("\"disposition\":null"))
-        assertEquals(VehicleNavigationRxDisposition.UNKNOWN,
-            VehicleNavigationRxDisposition.fromCode("RESPONSE_BEFORE_START "))
-        val summary = TeslaApproachReadSummary(
-            stage = "HANDSHAKING", outcome = "PENDING", responseDisposition = "RESPONSE_BEFORE_START")
-        val approach = FieldJson.encode(record("TESLA_APPROACH_RX_RESPONSE").copy(teslaApproachRead = summary))
-        assertTrue(approach.contains("\"responseDisposition\":\"RESPONSE_BEFORE_START\""))
-        assertTrue(approach.contains("\"bodyVerified\":false,\"driveVerified\":false"))
-        assertTrue(approach.contains("\"bodyReceivedElapsedMs\":null,\"driveReceivedElapsedMs\":null"))
-        for (version in 1..28) {
-            val previous = FieldJson.encode(record("TESLA_APPROACH_RX_RESPONSE").copy(
-                version = version, teslaApproachRead = summary))
-            assertTrue(previous.contains("\"responseDisposition\":null"))
-            assertTrue(previous.contains("\"bodyVerified\":false,\"driveVerified\":false"))
-        }
-        val rejected = FieldJson.encode(record("TESLA_APPROACH_RX_RESPONSE").copy(
-            teslaApproachRead = summary.copy(responseDisposition = "RESPONSE_BEFORE_START ")))
-        assertTrue(rejected.contains("\"responseDisposition\":null"))
     }
 
     @Test fun vehicleTimeInvalidEvidenceIsNotBackdatedIntoHistoricalSchemas() {
@@ -2301,32 +1957,6 @@ class FieldEventLogTest {
         assertFalse(current[3].contains(key))
     }
 
-    @Test fun scanEvidenceKeepsUnknownContextNullAndClampsNegativeTimingAndRetryValues() {
-        val file = newFile()
-        val sink = startSink(file)
-        val delayed = BleEventEvidence(BleEvidenceKind.SCAN_TIMER_DELAYED,
-            scheduledElapsedMs = -1, timerDelayMs = Long.MIN_VALUE, retryCount = -1)
-        val recovery = BleEventEvidence(BleEvidenceKind.SCAN_RECOVERY_SCHEDULED,
-            scanFailureCode = 5, scheduledElapsedMs = 240_001, retryCount = 2,
-            interactive = false, deviceLocked = true)
-        assertTrue(sink.enqueue(record("BLE_EVIDENCE").copy(bleEvidence = delayed)))
-        assertTrue(sink.enqueue(record("BLE_EVIDENCE").copy(bleEvidence = recovery)))
-        assertTrue(sink.enqueue(record("BLE_EVIDENCE")))
-        assertTrue(sink.sync())
-        val rows = file.readText().lineSequence().filter { it.isNotEmpty() }.toList()
-        assertTrue(rows[0].contains("\"scheduledElapsedMs\":0"))
-        assertTrue(rows[0].contains("\"timerDelayMs\":0"))
-        assertTrue(rows[0].contains("\"retryCount\":0"))
-        assertTrue(rows[0].contains("\"interactive\":null"))
-        assertTrue(rows[0].contains("\"deviceLocked\":null"))
-        assertTrue(rows[1].contains("\"scanFailureCode\":5"))
-        assertTrue(rows[1].contains("\"scheduledElapsedMs\":240001"))
-        assertTrue(rows[1].contains("\"retryCount\":2"))
-        assertTrue(rows[1].contains("\"interactive\":false"))
-        assertTrue(rows[1].contains("\"deviceLocked\":true"))
-        assertTrue(rows[2].contains("\"bleEvidence\":null"))
-    }
-
     @Test fun encodedRecordStaysOnOneLine() {
         val file = newFile()
         val sink = startSink(file)
@@ -2515,53 +2145,6 @@ class FieldEventLogTest {
         assertFalse(text.contains("1HGCM82633A004352"))
         assertFalse(text.contains("RAW_TEXT"))
         assertFalse(text.contains("enabled"))
-    }
-
-    @Test fun approachSnapshotsRotateWithinExistingBudgetWithoutLeakingIntoNextEvent() {
-        val file = newFile()
-        val legacy = "{\"version\":8,\"event\":\"PROCESS_START_OFF\",\"state\":{}}\n"
-        writeExisting(file, legacy)
-        val events = listOf(
-            "TESLA_APPROACH_READ_STARTED", "TESLA_APPROACH_READ_STAGE",
-            "TESLA_APPROACH_BODY_VERIFIED", "TESLA_APPROACH_DRIVE_VERIFIED",
-            "TESLA_APPROACH_READ_FINISHED", "TESLA_APPROACH_READ_BLOCKED",
-            "TESLA_APPROACH_READ_CLEANUP_FAILED",
-        )
-        val expected = (0 until 40).map { index ->
-            record(events[index % events.size], state = mapOf(FieldStateKeys.BLE_FIELD_AUTHENTICATED_READ to true)).copy(
-                wallTimeMs = 1_700_000_000_000L + index,
-                teslaApproachRead = TeslaApproachReadSummary(
-                    candidate = index + 1L, attempt = index + 1L,
-                    stage = "FAILED", query = "DRIVE_STATE", outcome = "PARTIAL",
-                    reason = "DRIVE_READ_FAILED", bodyVerified = true,
-                    bodyReceivedElapsedMs = 100L, localClosed = true,
-                ),
-            )
-        }
-        // 스키마 확장에도 한 행은 파일에 들어가고 여러 번 회전하도록 용량 경계를 정한다.
-        val limitBytes = expected.maxOf { (FieldJson.encode(it) + "\n").toByteArray(Charsets.UTF_8).size }.toLong() * 8
-        val sink = startSink(file, limitBytes = limitBytes)
-        assertTrue(sink.enqueue(expected.first()))
-        assertTrue(sink.sync())
-        assertTrue(file.readText().startsWith(legacy))
-        for (row in expected.drop(1)) {
-            assertTrue(sink.enqueue(row))
-            assertTrue(sink.sync())
-            assertBoundedRetention(file, sink, limitBytes)
-        }
-        val retained = retainedRows(file)
-        assertEquals(expected.takeLast(retained.size).map { it.wallTimeMs }, retained.map(::wallTimeOf))
-        assertEquals(expected.takeLast(retained.size).map { it.event }, retained.map(::eventOf))
-        assertTrue(retained.all { it.contains("\"teslaApproachRead\":{") })
-        assertTrue(retained.all { it.contains("\"bleFieldAuthenticatedRead\":true") })
-        assertEquals(0L, sink.status().rejected)
-        assertEquals(0L, sink.status().dropped)
-        assertTrue(sink.enqueue(record("BLE_FIELD_WAITING")))
-        assertTrue(sink.sync())
-        val next = retainedRows(file).last()
-        assertTrue(next.contains("\"teslaApproachRead\":null"))
-        assertFalse(next.contains("\"bodyVerified\""))
-        assertFalse(next.contains("\"driveSourceWallMs\""))
     }
 
     @Test fun authenticatedReadOptionCannotCarryIdentifiersOrIntegerTruthiness() {

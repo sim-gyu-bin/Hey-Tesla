@@ -1,13 +1,11 @@
 package com.heytesla.app.ui
 
-import com.heytesla.app.vehicle.key.VehicleVinState
-import com.heytesla.app.vehicle.key.VehicleVinStatus
-
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.heytesla.app.vehicle.key.VehicleVinStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -23,7 +21,7 @@ class VehicleVinUiDeviceTest {
     private val automation get() = instrumentation.uiAutomation
 
     @Test
-    fun commonRegistrationReallyPersistsAndEveryConsumerRequiresAnExplicitAction() {
+    fun commonRegistrationReallyPersistsWithoutAutoStartingWork() {
         var host = VehicleVinUiTestHost()
         host.launch()
         try {
@@ -43,89 +41,25 @@ class VehicleVinUiDeviceTest {
             assertNull(findNode { it.className?.toString() == "android.widget.EditText" })
             assertNull(findNode { it.text?.toString()?.contains("5YJ3E1EA7KF000001") == true })
             assertEquals(0, host.startCount)
-            assertEquals(0, host.associateCount)
             assertTrue(host.vinFile.isFile)
             assertFalse(host.vinFile.readBytes().toString(Charsets.ISO_8859_1).contains("5YJ3E1EA7KF000001"))
 
-            openKeyJobFromSettings()
-            assertTrue(clickable(awaitText("우리 앱 키로 인증·상태 1회 조회")).isEnabled)
-            assertTrue(clickable(awaitText("주차 기어 상태 1회 조회")).isEnabled)
-            assertFalse(clickable(awaitText("키 추가 요청 · 카드 승인 후 상태 1회 조회")).isEnabled)
-            assertEquals(0, host.startCount)
-            clickText("홈")
-            assertNoWork(host)
-            openVehicleSettings()
-
             clickText("등록 VIN 변경")
-            setInput("00000000000000000")
+            setInput("0000000000000000")
             instrumentation.runOnMainSync { instrumentation.callActivityOnPause(host.activity) }
             instrumentation.waitForIdleSync()
             instrumentation.runOnMainSync { instrumentation.callActivityOnResume(host.activity) }
             clickText("등록 VIN 변경")
             assertTrue(awaitEditor().text.isNullOrEmpty())
             clickText("VIN 입력 취소")
-            clickText("등록 VIN 변경")
-            setInput("00000000000000000")
-            openKeyJobFromSettings()
-            clickText("홈")
-            openVehicleSettings()
-            clickText("등록 VIN 변경")
-            assertTrue(awaitEditor().text.isNullOrEmpty())
-            clickText("VIN 입력 취소")
-            awaitText("VIN 저장됨 · ${registered.maskedVin}")
-            assertEquals(0, host.startCount)
             assertNoWork(host)
 
-            clickText("등록 VIN 변경")
-            setInput("00000000000000000")
             host.close()
             host = VehicleVinUiTestHost()
             host.launch()
             openVehicleSettings()
             assertEquals(registered, host.runtime.state.value.vehicleVin)
             awaitText("VIN 저장됨 · ${registered.maskedVin}")
-            assertEquals(0, host.startCount)
-            clickText("등록 VIN 변경")
-            assertTrue(awaitEditor().text.isNullOrEmpty())
-            clickText("VIN 입력 취소")
-            openKeyJobFromSettings()
-            assertTrue(clickable(awaitText("주차 기어 상태 1회 조회")).isEnabled)
-            clickText("홈")
-            openVehicleSettings()
-            awaitText("VIN 저장됨 · ${registered.maskedVin}")
-            assertTrue(clickable(awaitText("차량 선택 시작")).isEnabled)
-            assertEquals(0, host.associateCount)
-            assertNoWork(host)
-        } finally {
-            host.close()
-        }
-    }
-
-    @Test
-    fun savingFailureAndForeignLeaseCannotEnableConsumersOrClaimSaveCompletion() {
-        val host = VehicleVinUiTestHost()
-        host.launch()
-        try {
-            host.seedRegisteredVin()
-            clickText("설정")
-            openKeyJobFromSettings()
-            for (status in listOf(VehicleVinStatus.LOADING, VehicleVinStatus.NOT_REGISTERED, VehicleVinStatus.SAVING, VehicleVinStatus.FAILED)) {
-                instrumentation.runOnMainSync {
-                    host.state.value = host.state.value.copy(vehicleVin = VehicleVinState(status, reason = if (status == VehicleVinStatus.FAILED) "VIN_SAVE_FAILED" else null))
-                }
-                assertFalse(clickable(awaitText("우리 앱 키로 인증·상태 1회 조회")).isEnabled)
-                assertFalse(clickable(awaitText("주차 기어 상태 1회 조회")).isEnabled)
-                if (status == VehicleVinStatus.SAVING || status == VehicleVinStatus.FAILED) {
-                    assertNull(findNode { it.text?.toString()?.startsWith("VIN 저장됨") == true })
-                }
-            }
-            host.seedRegisteredVin()
-            instrumentation.runOnMainSync { host.foreignBlocked = "VIN_CHANGE_BLOCKED_VEHICLE_CHOOSER"; host.invalidate() }
-            assertFalse(clickable(awaitText("주차 기어 상태 1회 조회")).isEnabled)
-            clickText("홈")
-            openVehicleSettings()
-            assertFalse(clickable(awaitText("등록 VIN 변경")).isEnabled)
-            assertEquals(0, host.startCount)
             assertNoWork(host)
         } finally {
             host.close()
@@ -134,18 +68,13 @@ class VehicleVinUiDeviceTest {
 
     private fun assertNoWork(host: VehicleVinUiTestHost) {
         instrumentation.runOnMainSync {
-            assertFalse(host.runtime.teslaKeyReserved())
-            assertFalse(host.runtime.state.value.bleFieldTrialActive)
-            assertFalse(host.runtime.state.value.bleFieldTrialStarting)
-            assertFalse(host.runtime.state.value.bleFieldScanRunning)
-            assertFalse(host.runtime.bleProbeState.value.active)
+            assertFalse(host.runtime.state.value.serviceActive)
             assertNull(host.runtime.policy.current)
             assertNull(host.runtime.microphone)
         }
     }
 
-    private fun openVehicleSettings() { clickText("설정"); clickText("차량") }
-    private fun openKeyJobFromSettings() { clickText("개발자 진단"); clickText("차량 키·상태") }
+    private fun openVehicleSettings() { clickText("설정"); clickText("차량 · Fleet API") }
     private fun openEditor(host: VehicleVinUiTestHost) {
         clickText(if (host.runtime.state.value.vehicleVin.status == VehicleVinStatus.READY) "등록 VIN 변경" else "공통 VIN 등록")
     }
