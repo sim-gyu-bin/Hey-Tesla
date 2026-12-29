@@ -509,10 +509,10 @@ class ProductVoiceRuntimeDeviceTest {
         val leaseField = runtimeField("productVoiceLease")
         val constructor = leaseField.type.getDeclaredConstructor(java.lang.Long.TYPE,
             TeslaServiceConnectionRequest::class.java, String::class.java, java.lang.Integer.TYPE,
-            ProductMicrophoneService::class.java, java.lang.Boolean.TYPE, java.lang.Long.TYPE)
+            OpenAiKeyStatus::class.java, ProductMicrophoneService::class.java, java.lang.Boolean.TYPE, java.lang.Long.TYPE)
             .apply { isAccessible = true }
         val id = 1L
-        val lease = constructor.newInstance(id, request, "5YJ3E1EA7KF000000", 1, service, false, 0L)
+        val lease = constructor.newInstance(id, request, "5YJ3E1EA7KF000000", 1, OpenAiKeyStatus.ABSENT, service, false, 0L)
         leaseField.set(runtime, lease)
         if (backendPresent) runtimeField("teslaServiceConnectionRequest").set(runtime, request)
         runtime.update { it.copy(productVoiceConsent = true,
@@ -577,7 +577,7 @@ class ProductVoiceRuntimeDeviceTest {
         assertTrue(session.beginCapture())
         session.captureFinished(released = true, clean = true)
         assertTrue(session.beginRecognition())
-        val result = KoreanSpeechStreamResult("헤이 테슬라 프렁크 열어줘", failure = null,
+        val result = KoreanSpeechStreamResult("프렁크 열어줘", failure = null,
             decodeMs = 1, cleanupMs = 1, consumedBytes = 32_000, decodeCompleted = true,
             streamCleanupConfirmed = true, modelReused = false)
         assertEquals(ProductVoiceSession.Decision.ACCEPTED,

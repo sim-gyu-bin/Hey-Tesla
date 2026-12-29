@@ -16,6 +16,8 @@ internal class AppActions(
     val vehicleServiceBlockedReason: () -> String?,
     val setProductVoiceConsent: (Boolean) -> Unit,
     val setProductHaptics: (Boolean) -> Unit,
+    val canEditOpenAiKey: () -> Boolean,
+    val updateOpenAiKey: (com.heytesla.app.speech.product.OpenAiKey?) -> Boolean,
     val canEditWakeWord: () -> Boolean,
     val wakeWordError: (String) -> String?,
     val saveWakeWord: (String) -> Boolean,

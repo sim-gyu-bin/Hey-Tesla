@@ -131,6 +131,8 @@ internal fun SettingsScreen(
                     RelayDivider(start = 14)
                     WakeWordSection(state, actions)
                     RelayDivider(start = 14)
+                    OpenAiKeySection(state, actions)
+                    RelayDivider(start = 14)
                     SettingsDetailContent {
                         val enabled = state.productHapticsEnabled
                         Row(
@@ -361,7 +363,8 @@ private fun ProductVoiceConsentSection(state: DiagnosticState, onSetConsent: (Bo
                     Text("명령이 인정되면 오디오를 해제하고 신선한 P를 다시 확인한 뒤 프렁크 열기를 한 번 요청합니다. 인식이나 전송은 실제 열림이 아닙니다.")
                     Text("타인의 말이나 재생음도 인식할 수 있습니다. 음성은 화자 인증이 아닙니다.")
                     Text("P가 아니거나 상태를 확인할 수 없으면 음성을 중지합니다. 기어 조회에 통신 지연이 있어 즉시 중지는 보장하지 않습니다.")
-                    Text("개발 확인을 위해 제품 음성의 인식 텍스트와 종료 결과를 앱 내부 백업 제외 영역에 자동 보관하고 홈의 최근 음성 결과에 표시합니다. 주변 대화가 포함될 수 있습니다. 제품 음성 녹음·일반 로그 원문 기록·업로드·자동 삭제는 하지 않습니다. 직접 시작하는 개발자 음성 진단의 저장 정책과는 별개입니다.")
+                    Text("별도로 API 키를 등록하면 온라인에서 짧은 발화와 호출어를 OpenAI에 전송합니다. 주변 대화나 거절된 발화도 포함될 수 있습니다. 키가 없거나 통신할 수 없으면 기기에서 인식합니다.")
+                    Text("개발 확인용 인식 텍스트와 종료 결과는 앱 내부 백업 제외 영역에 자동 보관하고 홈에 최근 결과를 표시합니다. 제품 음성 파일이나 일반 로그에 원문은 남기지 않습니다. 직접 시작하는 개발자 음성 진단의 저장 정책과는 별개입니다.")
                     Text("동의는 다음 새 차량 접근부터 적용됩니다. 현재 접근을 자동으로 다시 시작하지 않습니다. 서비스 OFF 또는 동의 철회는 언제든 가능합니다.")
                 }
             },

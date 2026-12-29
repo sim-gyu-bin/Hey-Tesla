@@ -32,6 +32,13 @@ internal object ProductVoiceDiagnosticJson {
         append(",\"microphoneReleased\":").append(diagnostic.microphoneReleased)
         append(",\"streamCleanupConfirmed\":").append(diagnostic.streamCleanupConfirmed)
         append(",\"recognizerCleanupConfirmed\":").append(diagnostic.recognizerCleanupConfirmed)
+        // 일반 관측에만 고정 라우팅 코드를 추가한다. 전용 원문 파일의 schema2는 유지한다.
+        if (includeGuardReason && captureOutcome && diagnostic.engine != null) {
+            append(",\"engine\":").append(FieldJson.quote(diagnostic.engine.name))
+            if (diagnostic.engine == com.heytesla.app.speech.product.VoiceEngine.ZIPFORMER) {
+                diagnostic.fallback?.let { append(",\"fallback\":").append(FieldJson.quote(it.name)) }
+            }
+        }
         if (includeGuardReason) diagnostic.recordableGuardReason?.let {
             append(",\"guardReason\":").append(FieldJson.quote(it.code))
         }

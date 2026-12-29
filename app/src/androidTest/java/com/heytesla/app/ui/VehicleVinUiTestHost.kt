@@ -115,6 +115,8 @@ internal class VehicleVinUiTestHost(
             },
             vehicleServiceBlockedReason = { foreignBlocked ?: runtime.vehicleServiceBlockedReason() },
             setProductHaptics = runtime::setProductHaptics,
+            canEditOpenAiKey = runtime::canEditOpenAiKey,
+            updateOpenAiKey = runtime::updateOpenAiKey,
             canEditWakeWord = runtime::canEditWakeWord,
             wakeWordError = runtime::wakeWordError,
             saveWakeWord = runtime::saveWakeWord,

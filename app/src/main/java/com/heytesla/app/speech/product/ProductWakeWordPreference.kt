@@ -61,6 +61,7 @@ internal class ProductWakeWordPreference(
     suspend fun restore(): WakeWordState {
         val phrases = try {
             val validator = vocabulary.value
+            // 미설정과 명시 저장을 구분한다. 구 기본값도 저장된 경우에는 그대로 유지한다.
             val raw = read() ?: SpeechCommandPhrases.displayWakeWord
             if (validator.error(raw) == null) phraseSet(raw) else null
         } catch (_: IOException) { null }

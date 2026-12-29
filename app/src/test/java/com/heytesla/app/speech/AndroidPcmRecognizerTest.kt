@@ -70,7 +70,7 @@ class AndroidPcmRecognizerTest {
         val combined = AndroidPcmRecognizer.combine(listOf(listOf(
             h("헤이 테슬라 브렁크 열어 줘", 0f), h("헤이 테슬라 프렁크 열어 줘", 0f), h("해이 테슬라 브렁크 열어 줘", 0f),
         )))
-        val gate = FrunkVoicePolicy(40_000, 0)
+        val gate = FrunkVoicePolicy(40_000, 0, SpeechTrialPhrases)
         assertTrue(gate.command(1_000, SpeechTrialMode.DIRECT_MIC, true,
             AndroidPcmRecognizer.texts(combined), AndroidPcmRecognizer.scores(combined)))
         assertNull(gate.acceptedConfidence)

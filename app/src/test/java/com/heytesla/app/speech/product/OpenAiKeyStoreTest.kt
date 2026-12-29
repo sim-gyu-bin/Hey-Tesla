@@ -1,0 +1,56 @@
+package com.heytesla.app.speech.product
+
+import com.heytesla.app.logging.ProductVoiceDiagnosticJson
+import java.nio.file.Files
+import javax.crypto.KeyGenerator
+import org.junit.Assert.*
+import org.junit.Test
+
+class OpenAiKeyStoreTest {
+    @Test fun ciphertextOnlyReplacementCorruptionAndScopedDeletion() {
+        val root = Files.createTempDirectory("stt-credential").toFile()
+        val other = root.resolve("unrelated.enc").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        var material = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        var removed = false
+        fun store() = OpenAiKeyStore(root, { check(!removed); material }, { removed = true })
+        val token = "sk-" + "a".repeat(50)
+        val key = requireNotNull(OpenAiKey.parse(token))
+        assertNull(OpenAiKey.parse(token + "\r\nHeader: injected"))
+        assertNull(OpenAiKey.parse("not a credential"))
+        assertFalse(key.toString().contains(token))
+        assertEquals(OpenAiKeyStatus.ABSENT, store().status())
+        val duringWrite = OpenAiKeyStatus.SAVING.reader(store())
+        val unreadable = OpenAiKeyStatus.UNREADABLE.reader(store())
+        assertTrue(store().update(key))
+        assertNull(duringWrite())
+        assertTrue(runCatching { unreadable() }.isFailure)
+        assertNotNull(OpenAiKeyStatus.REGISTERED.reader(store())())
+        val encrypted = root.listFiles()!!.single { it != other }
+        assertFalse(encrypted.readText().contains(token))
+        assertTrue(store().read()!!.authorization() == key.authorization())
+        val replacement = requireNotNull(OpenAiKey.parse(token + "b"))
+        assertTrue(store().update(replacement))
+        assertTrue(store().read()!!.authorization() == replacement.authorization())
+        val good = encrypted.readBytes()
+        encrypted.writeBytes(good.clone().apply { this[lastIndex] = (last().toInt() xor 1).toByte() })
+        assertEquals(OpenAiKeyStatus.UNREADABLE, store().status())
+        encrypted.writeBytes(good)
+        material = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        assertEquals(OpenAiKeyStatus.UNREADABLE, store().status())
+        assertTrue(store().update(null))
+        assertTrue(removed)
+        assertEquals(OpenAiKeyStatus.ABSENT, store().status())
+        assertArrayEquals(byteArrayOf(1, 2, 3), other.readBytes())
+    }
+
+    @Test fun diagnosticProjectionOnlyAllowsFixedRouteCodes() {
+        val observation = ProductVoiceDiagnostic("GRAMMAR_NO_MATCH", microphoneReleased = true,
+            streamCleanupConfirmed = true, engine = VoiceEngine.ZIPFORMER, fallback = VoiceFallback.AUTH)
+        val log = buildString { ProductVoiceDiagnosticJson.appendTo(this, observation) }
+        assertTrue(log.contains("\"engine\":\"ZIPFORMER\""))
+        assertTrue(log.contains("\"fallback\":\"AUTH\""))
+        val live = buildString { ProductVoiceDiagnosticJson.appendTo(this, observation.copy(engine = VoiceEngine.OPENAI_LIVE)) }
+        assertFalse(live.contains("fallback"))
+        assertFalse(live.contains("sk-"))
+    }
+}

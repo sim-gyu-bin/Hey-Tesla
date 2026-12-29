@@ -28,6 +28,7 @@ internal object ProductMicCapture {
         utterance: ProductUtteranceBuffer,
         now: () -> Long,
         stopped: AtomicReference<String?>,
+        onAudio: (ProductUtteranceBuffer) -> Unit,
         beforeStart: suspend () -> Boolean,
         onListening: suspend () -> Unit,
     ): ProductCaptureResult = withContext(Dispatchers.IO) {
@@ -104,6 +105,7 @@ internal object ProductMicCapture {
                         }
                         val status = utterance.append(chunk, count, now())
                         chunk.fill(0)
+                        if (count > 0 && utterance.pcm != null && stopped.get() == null) onAudio(utterance)
                         when (status) {
                             ProductUtteranceBuffer.Status.OBSERVED -> break
                             ProductUtteranceBuffer.Status.TRUNCATED -> {

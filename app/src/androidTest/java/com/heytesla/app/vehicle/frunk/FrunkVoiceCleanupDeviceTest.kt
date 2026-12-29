@@ -33,7 +33,7 @@ class FrunkVoiceCleanupDeviceTest {
             emptyList<String>() to true,
         )) {
             val recognized = AndroidPcmResult(
-                segments = listOf(listOf(SttHypothesis("헤이 테슬라 프렁크 열어줘", 0f))),
+                segments = listOf(listOf(SttHypothesis("프렁크 열어줘", 0f))),
                 failure = null,
                 acceptedBytes = 2,
                 cleanupFailures = failures,
@@ -59,7 +59,7 @@ class FrunkVoiceCleanupDeviceTest {
 
     @Test fun unobservedCleanupCannotReturnSpeechLeaseOrEnterCore() {
         val recognized = AndroidPcmResult(
-            segments = listOf(listOf(SttHypothesis("헤이 테슬라 프렁크 열어줘", null))),
+            segments = listOf(listOf(SttHypothesis("프렁크 열어줘", null))),
             failure = null, acceptedBytes = 2, cleanupFailures = emptyList(), releaseUncertain = false,
         )
         instrumentation.runOnMainSync {

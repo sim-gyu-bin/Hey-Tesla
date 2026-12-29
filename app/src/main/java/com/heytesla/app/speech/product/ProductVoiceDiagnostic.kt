@@ -34,6 +34,8 @@ data class ProductVoiceDiagnostic(
     val streamCleanupConfirmed: Boolean? = null,
     val recognizerCleanupConfirmed: Boolean? = null,
     val guardReason: ProductVoiceGuardReason? = null,
+    val engine: VoiceEngine? = null,
+    val fallback: VoiceFallback? = null,
 ) {
     internal val recordableGuardReason: ProductVoiceGuardReason?
         get() = guardReason?.takeIf {

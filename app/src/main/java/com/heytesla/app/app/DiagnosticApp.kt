@@ -38,6 +38,10 @@ import com.heytesla.app.vehicle.key.VehicleVinStore
 import com.heytesla.app.speech.product.ProductVoiceCompletion
 import com.heytesla.app.speech.product.ProductHapticPreference
 import com.heytesla.app.speech.SpeechCommandPhraseSet
+import com.heytesla.app.speech.product.OpenAiKey
+import com.heytesla.app.speech.product.OpenAiKeyStatus
+import com.heytesla.app.speech.product.OpenAiKeyStore
+import com.heytesla.app.speech.product.reader
 import com.heytesla.app.speech.product.ProductWakeWordPreference
 import com.heytesla.app.speech.product.WakeWordState
 import com.heytesla.app.speech.product.ProductVoiceHaptics
@@ -167,6 +171,8 @@ data class DiagnosticState(
     val productHapticsPending: Boolean = true,
     val productHapticsPreferenceFailed: Boolean = false,
     val wakeWord: WakeWordState = WakeWordState(),
+    val openAiKeyStatus: OpenAiKeyStatus = OpenAiKeyStatus.CHECKING,
+    val openAiKeyWriteFailed: Boolean = false,
     val productTranscriptSavedCount: Int = 0,
     val productTranscriptWriteFailure: String? = null,
     val productVoiceResults: List<ProductVoiceTranscriptRecord> = emptyList(),
@@ -230,6 +236,7 @@ class DiagnosticRuntime private constructor(
         val request: TeslaServiceConnectionRequest,
         val vin: String,
         val associationId: Int,
+        val keyStatus: OpenAiKeyStatus,
         var service: ProductMicrophoneService? = null,
         var sealed: Boolean = false,
         var utterance: Long = 0,
@@ -247,6 +254,7 @@ class DiagnosticRuntime private constructor(
     private val fieldMarker = app.getSharedPreferences(fieldMarkerName, Context.MODE_PRIVATE)
     private val hapticPreference = app.hapticPreference(fieldMarkerName)
     private val wakeWordPreference = app.wakeWordPreference(fieldMarkerName)
+    private val voiceKeys = if (fieldMarkerName == "ble_field_run") OpenAiKeyStore(app) else null
     internal val productHaptics = ProductVoiceHaptics(
         { state.value.productHapticsEnabled && !state.value.productHapticsPending },
         ProductVoiceHaptics.AndroidDriver(app),
@@ -621,6 +629,31 @@ class DiagnosticRuntime private constructor(
         if (matchesServiceConnection(teslaServiceConnectionRequest, owner, token, attempt)) teslaKeyProbe.cancel(reason)
     }
 
+    internal fun canEditOpenAiKey(): Boolean = voiceKeys != null && activityVisible &&
+        productVoiceLease == null && state.value.openAiKeyStatus != OpenAiKeyStatus.CHECKING &&
+        state.value.openAiKeyStatus != OpenAiKeyStatus.SAVING &&
+        app.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false
+
+    internal fun updateOpenAiKey(key: OpenAiKey?): Boolean {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        val store = voiceKeys ?: return false
+        if (!canEditOpenAiKey()) return false
+        update { it.copy(openAiKeyStatus = OpenAiKeyStatus.SAVING, openAiKeyWriteFailed = false) }
+        scope.launch {
+            val (saved, status) = withContext(Dispatchers.IO) { store.update(key) to store.status() }
+            val expected = if (key == null) OpenAiKeyStatus.ABSENT else OpenAiKeyStatus.REGISTERED
+            update { it.copy(openAiKeyStatus = status, openAiKeyWriteFailed = !saved || status != expected) }
+        }
+        return true
+    }
+
+    // 키 변경과 겹쳐 시작한 lease에는 온라인 사용 권한을 부여하지 않는다.
+    internal fun productVoiceKeySource(id: Long, service: ProductMicrophoneService): () -> OpenAiKey? {
+        val lease = productVoiceLease
+        check(lease != null && lease.id == id && lease.service === service && !lease.sealed)
+        return lease.keyStatus.reader(voiceKeys)
+    }
+
     internal fun canEditWakeWord(): Boolean = activityVisible && !state.value.wakeWord.pending &&
         app.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false
 
@@ -810,7 +843,7 @@ class DiagnosticRuntime private constructor(
         // 준비 단계에서 이미 시작한 경우 같은 작업을 이어받는다. 여기까지도 마이크는 열지 않는다.
         startVoicePreload(request)
         val lease = ProductVoiceLease(++nextProductVoiceId, request,
-            vehicleVinSnapshot() ?: return, request.associationId)
+            vehicleVinSnapshot() ?: return, request.associationId, state.value.openAiKeyStatus)
         productVoiceLease = lease
         update { it.copy(productVoice = ProductVoiceState(ProductVoiceStage.PREPARING),
             productVoiceRecognitionOutcome = null) }
@@ -1018,6 +1051,10 @@ class DiagnosticRuntime private constructor(
     init {
         val consent = try { fieldMarker.getBoolean("product_voice_consent", false) } catch (_: Exception) { false }
         update { it.copy(productVoiceConsent = consent) }
+        scope.launch {
+            val status = withContext(Dispatchers.IO) { voiceKeys?.status() ?: OpenAiKeyStatus.ABSENT }
+            update { it.copy(openAiKeyStatus = status) }
+        }
         scope.launch {
             val restored = withContext(Dispatchers.IO) { wakeWordPreference.restore() }
             update { it.copy(wakeWord = restored) }

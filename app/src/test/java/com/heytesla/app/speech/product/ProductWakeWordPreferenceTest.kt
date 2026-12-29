@@ -21,7 +21,7 @@ class ProductWakeWordPreferenceTest {
     @Test fun missingKeyUsesDefaultButReadErrorAndCorruptValueBlockPreloadUntilExplicitSave() = runBlocking {
         val absent = ProductWakeWordPreference({ null }, { error("초기 복원은 쓰지 않음") }, ::vocabulary)
         assertEquals(SpeechCommandPhrases, absent.restore().phrases)
-        for (bad in listOf(null, "", "헤이/테슬라", "헤이 취소", "미지원어")) {
+        for (bad in listOf(null, "헤이/테슬라", "헤이 취소", "미지원어")) {
             var stored = bad
             val preference = ProductWakeWordPreference({ stored ?: throw IOException() }, { stored = it }, ::vocabulary)
             val failed = preference.restore()
@@ -35,6 +35,21 @@ class ProductWakeWordPreferenceTest {
             assertEquals(repaired.phrases, preference.restore().phrases)
             assertNull(blocked.take(true))
         }
+    }
+
+    @Test fun explicitLegacyWordIsNotMigratedAndBlankSaveSurvivesRestore() = runBlocking {
+        var stored = "헤이 테슬라"
+        var writes = 0
+        val pref = ProductWakeWordPreference({ stored }, { stored = it; writes++ }, ::vocabulary)
+        val old = pref.restore()
+        assertEquals("헤이 테슬라/프렁크 열어줘", old.phrases?.sherpaHotwords)
+        assertEquals(0, writes)
+        val saved = pref.save(old, "  ")
+        assertEquals("", stored)
+        assertEquals(1, writes)
+        assertEquals(SpeechCommandPhrases, saved.phrases)
+        assertEquals(SpeechCommandPhrases, pref.restore().phrases)
+        assertEquals("헤이 테슬라 프렁크 열어줘", old.phrases?.displaySentence)
     }
 
     @Test fun failedWriteRetainsLastConfirmedWordAndInvalidInputNeverWrites() = runBlocking {
@@ -93,7 +108,7 @@ class ProductWakeWordPreferenceTest {
         val inFlight = ProductVoicePreload(previous.saving().phrases)
         finish.complete(Unit)
         val next = ProductVoicePreload(save.await().phrases)
-        assertEquals("헤이 테슬라/프렁크 열어줘", inFlight.phrases?.sherpaHotwords)
+        assertEquals("프렁크 열어줘", inFlight.phrases?.sherpaHotwords)
         assertEquals("안녕 자동차/프렁크 열어줘", next.phrases?.sherpaHotwords)
     }
 }

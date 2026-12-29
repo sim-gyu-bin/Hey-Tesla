@@ -8,7 +8,12 @@ import com.heytesla.app.speech.SpeechCommandPhrases
 import com.heytesla.app.speech.product.ProductVoicePreload
 import com.heytesla.app.speech.product.WakeWordState
 import com.heytesla.app.speech.product.ProductVoiceCompletion
+import com.heytesla.app.speech.product.ProductVoiceGuardReason
+import com.heytesla.app.speech.product.ProductUtteranceBuffer
 import com.heytesla.app.speech.product.ProductVoiceSession
+import com.heytesla.app.speech.product.SyntheticLiveSocket
+import com.heytesla.app.speech.product.SyntheticVoiceTurn
+import kotlinx.coroutines.runBlocking
 import com.heytesla.app.vehicle.frunk.FrunkVoicePolicy
 import com.heytesla.app.vehicle.frunk.TeslaFrunkPolicy
 import com.heytesla.app.vehicle.key.TeslaKeyStage
@@ -17,6 +22,54 @@ import com.heytesla.app.vehicle.protocol.TeslaGear
 /** Synthetic final text and cleanup reports, not a microphone/STT or Android-service exercise. */
 internal object TeslaProductVoicePeerScenarios {
     val cases: List<Pair<String, () -> Unit>> = buildList {
+        for (scenario in listOf("live", "401", "trunk", "cancel", "park-loss", "guard-retry")) {
+            add("hybrid-single-turn-$scenario" to {
+                VehiclePeerHarness().use { h ->
+                    h.startDrive(); h.replyDrive()
+                    val voice = startVoice(h)
+                    val text = when (scenario) {
+                        "trunk" -> "트렁크 열어줘"
+                        "cancel" -> "프렁크 열지 마"
+                        else -> "프렁크 열어줘"
+                    }
+                    runBlocking {
+                        if (scenario == "guard-retry") {
+                            val rejected = SyntheticVoiceTurn()
+                            rejected.capture(this, gap = true)
+                            voice.captureFinished(true, true)
+                            check(!rejected.buffer.verify())
+                            rejected.route.discard()
+                            check(rejected.socket.clears == 1 && rejected.socket.commits == 0)
+                            check(voice.retryGuardRejected(rejected.buffer.status, rejected.buffer.guardReason, null))
+                            check(voice.beginCapture() && h.requests.none { it.kind == OfficialTeslaPeer.RequestKind.FRUNK })
+                        }
+                        val turn = SyntheticVoiceTurn(SyntheticLiveSocket(text, scenario))
+                        turn.capture(this)
+                        voice.captureFinished(true, true)
+                        check(turn.buffer.verify() && voice.beginRecognition())
+                        val result = turn.decode()
+                        check(turn.socket.canceled && turn.localCalls == if (scenario == "401") 1 else 0)
+                        val decision = voice.acceptRecognition(result, turn.buffer.bytes, h.clock.elapsed, h.clock.elapsed)
+                        turn.buffer.clear()
+                        voice.recognizerClosed(KoreanSpeechCleanup(true, true, 1))
+                        val done = checkNotNull(voice.complete(h.clock.elapsed))
+                        if (scenario == "trunk" || scenario == "cancel") {
+                            check(decision == if (scenario == "trunk") ProductVoiceSession.Decision.WAIT else ProductVoiceSession.Decision.STOP)
+                            check(!handoff(done, h))
+                            h.session.cancel(reason = "SYNTHETIC_REJECT")
+                            assertNoActuator(h)
+                        } else {
+                            check(handoff(done, h) && !handoff(done, h)); h.settle()
+                            check(h.requests.last().kind == OfficialTeslaPeer.RequestKind.DRIVE)
+                            check(h.requests.none { it.kind == OfficialTeslaPeer.RequestKind.FRUNK })
+                            h.replyDrive(if (scenario == "park-loss") TeslaGear.D else TeslaGear.P)
+                            if (scenario == "park-loss") assertNoActuator(h)
+                            else check(h.requests.count { it.kind == OfficialTeslaPeer.RequestKind.FRUNK } == 1)
+                        }
+                    }
+                }
+            })
+        }
         add("service-on-wake-word-change-only-next-connection-can-use-new-command" to {
             val custom = SpeechCommandPhrases.copy(displayWakeWord = "안녕 자동차")
             var confirmed = WakeWordState(SpeechCommandPhrases, pending = false)
@@ -49,6 +102,49 @@ internal object TeslaProductVoicePeerScenarios {
                 }
             }
         })
+        for (end in listOf("third-rejection", "park-loss", "new-exact-command")) {
+            add("product-guard-retry-$end" to {
+                VehiclePeerHarness().use { h ->
+                    h.startDrive(); h.replyDrive()
+                    val voice = startVoice(h)
+                    val guard = ProductVoiceGuardReason.INTERNAL_GAP
+                    repeat(if (end == "park-loss") 1 else 2) {
+                        voice.captureFinished(released = true, clean = true)
+                        check(voice.retryGuardRejected(ProductUtteranceBuffer.Status.REJECTED, guard, null))
+                        check(!voice.beginRecognition())
+                        check(!h.session.sealed && h.requests.none { it.kind == OfficialTeslaPeer.RequestKind.FRUNK })
+                        if (end == "park-loss") {
+                            h.advance(TeslaParkMonitor.POLL_MS)
+                            h.replyDrive(TeslaGear.D)
+                            check(h.session.sealed && !voice.beginCapture())
+                        } else check(voice.beginCapture())
+                    }
+                    when (end) {
+                        "third-rejection" -> {
+                            voice.captureFinished(true, true)
+                            check(!voice.retryGuardRejected(ProductUtteranceBuffer.Status.REJECTED, guard, null))
+                            check(!voice.beginCapture() && !voice.beginRecognition())
+                            check(voice.stopReason.get() == guard.code)
+                            h.session.cancel(reason = guard.code)
+                        }
+                        "new-exact-command" -> {
+                            prepareRecognition(voice)
+                            check(command(voice, h) == ProductVoiceSession.Decision.ACCEPTED)
+                            val completion = checkNotNull(voice.complete(h.clock.elapsed))
+                            check(handoff(completion, h) && !handoff(completion, h))
+                            h.settle()
+                            check(!h.session.sealed && h.requests.none { it.kind == OfficialTeslaPeer.RequestKind.FRUNK })
+                            h.replyDrive()
+                            check(h.requests.count { it.kind == OfficialTeslaPeer.RequestKind.FRUNK } == 1)
+                            return@use
+                        }
+                    }
+                    voice.recognizerClosed(KoreanSpeechCleanup(true, true, 1))
+                    check(!handoff(checkNotNull(voice.complete(h.clock.elapsed)), h))
+                    assertNoActuator(h)
+                }
+            })
+        }
         for (pendingMonitor in listOf(false, true)) {
             add("product-synthetic-final-text-gate-same-gatt-${if (pendingMonitor) "drain" else "idle"}-single-frunk" to {
                 VehiclePeerHarness().use { h ->

@@ -9,7 +9,7 @@ import org.junit.Test
 
 /** 자원 관측 fixture를 실제 제품 정책 소비 경계에 입력한다. native 동작은 별도 경계 테스트가 담당한다. */
 class ProductVoiceSessionTest {
-    private val exact = "헤이 테슬라 프렁크 열어줘"
+    private val exact = "프렁크 열어줘"
 
     private fun prepared() = ProductVoiceSession().also {
         assertTrue(it.start())
@@ -59,6 +59,43 @@ class ProductVoiceSessionTest {
         assertTrue(completion.cleanupConfirmed)
         assertEquals(ProductVoiceSession.TRUNCATED, completion.reason)
         assertNull(completion.gate)
+    }
+
+    @Test fun guardRejectionOnlyRearmsTwiceAndNeverDecodesItsRejectedCapture() {
+        val session = prepared()
+        val reason = ProductVoiceGuardReason.INTERNAL_GAP
+        repeat(3) { index ->
+            assertTrue(session.beginCapture())
+            session.captureFinished(true, true)
+            assertEquals(index < 2, session.retryGuardRejected(ProductUtteranceBuffer.Status.REJECTED, reason, null))
+            assertFalse(session.beginRecognition())
+            assertEquals(index < 2, session.canCapture)
+            if (index == 0) {
+                recognizing(session)
+                assertEquals(ProductVoiceSession.Decision.WAIT, command(session, text = "다른 말"))
+            }
+        }
+        closed(session)
+        val completion = requireNotNull(session.complete(3_000))
+        assertTrue(completion.cleanupConfirmed)
+        assertEquals(reason.code, completion.reason)
+        assertNull(completion.gate)
+    }
+
+    @Test fun guardRejectionCannotRearmAfterReadinessLossOrUnconfirmedMicrophoneRelease() {
+        val guard = ProductVoiceGuardReason.TRAILING_ABSOLUTE_LEVEL
+        for (blocked in listOf("P_LOST", "DISABLED", "LEASE_LOST", "MIC_PERMISSION_REVOKED", null)) {
+            val session = prepared()
+            assertTrue(session.beginCapture())
+            session.captureFinished(blocked != null, blocked != null)
+            assertFalse(session.retryGuardRejected(ProductUtteranceBuffer.Status.REJECTED, guard, blocked))
+            assertFalse(session.canCapture)
+            assertFalse(session.beginRecognition())
+            closed(session)
+            val completion = requireNotNull(session.complete(3_000))
+            assertEquals(blocked ?: ProductVoiceSession.CLEANUP_FAILED, completion.reason)
+            assertNull(completion.gate)
+        }
     }
 
     @Test fun lostReadinessUnreleasedAudioOrAnyOtherCaptureFailureCannotRestart() {
@@ -148,7 +185,7 @@ class ProductVoiceSessionTest {
         }
         val later = 24 * 60 * 60 * 1_000L
         assertEquals(ProductVoiceSession.Decision.ACCEPTED,
-            command(session, onset = later, now = later + 2_000, text = "헤이 테슬라, 프렁크 열어줘!"))
+            command(session, onset = later, now = later + 2_000, text = "프렁크, 열어줘!"))
         closed(session)
         assertNotNull(requireNotNull(session.complete(later + 2_001)).gate)
     }

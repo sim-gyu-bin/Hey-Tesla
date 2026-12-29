@@ -23,6 +23,7 @@ internal class ProductVoiceSession(private val phrases: SpeechCommandPhraseSet =
     private var closeReported = false
     private var captureClean = true
     private var truncationRetries = 0
+    private var guardRetries = 0
     private var gate: FrunkVoicePolicy? = null
     var microphoneReleased = true
         private set
@@ -84,14 +85,28 @@ internal class ProductVoiceSession(private val phrases: SpeechCommandPhraseSet =
 
     /** 잘린 PCM은 절대 인식하지 않는다. 같은 lease 안에서만 새 수집을 최대 두 번 허용한다. */
     fun retryTruncated(status: ProductUtteranceBuffer.Status, failure: String?, blocked: String?): Boolean {
-        if (completed || audioPhase != AudioPhase.CAPTURED || status != ProductUtteranceBuffer.Status.TRUNCATED ||
-            failure != TRUNCATED || !microphoneReleased || !captureClean || !streamCleanupConfirmed ||
+        if (status != ProductUtteranceBuffer.Status.TRUNCATED || failure != TRUNCATED ||
+            !retryCapture(TRUNCATED, truncationRetries, blocked)) return false
+        truncationRetries++
+        return true
+    }
+
+    /** verify가 폐기한 발화만 허용한다. 사용한 명령 게이트는 재사용하지 않는다. */
+    fun retryGuardRejected(status: ProductUtteranceBuffer.Status, reason: ProductVoiceGuardReason?, blocked: String?): Boolean {
+        if (status != ProductUtteranceBuffer.Status.REJECTED || reason == null ||
+            !retryCapture(reason.code, guardRetries, blocked)) return false
+        guardRetries++
+        return true
+    }
+
+    private fun retryCapture(reason: String, retries: Int, blocked: String?): Boolean {
+        if (completed || audioPhase != AudioPhase.CAPTURED || gate != null ||
+            !microphoneReleased || !captureClean || !streamCleanupConfirmed ||
             !recognizerReady || stopReason.get() != null) return false
-        if (blocked != null || truncationRetries >= 2) {
-            stop(blocked ?: TRUNCATED)
+        if (blocked != null || retries >= MAX_CAPTURE_RETRIES) {
+            stop(blocked ?: reason)
             return false
         }
-        truncationRetries++
         audioPhase = AudioPhase.IDLE
         return true
     }
@@ -168,6 +183,7 @@ internal class ProductVoiceSession(private val phrases: SpeechCommandPhraseSet =
     }
 
     companion object {
+        private const val MAX_CAPTURE_RETRIES = 2
         const val CLEANUP_FAILED = "PRODUCT_VOICE_CLEANUP_FAILED_RESTART_REQUIRED"
         const val TRUNCATED = "PRODUCT_VOICE_UTTERANCE_TRUNCATED"
     }

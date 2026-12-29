@@ -232,6 +232,13 @@ def product_voice_diagnostic(value, version, event):
     if utterance is not None and (not 0 <= utterance <= 320000 or utterance % 2):
         utterance = None
     safe = {'outcome': outcome, 'utteranceBytes': utterance}
+    if outcome not in {None, 'PREPARED', 'CLOSED'}:
+        engine = allowed(value.get('engine'), {'ZIPFORMER', 'OPENAI_LIVE'})
+        if engine:
+            safe['engine'] = engine
+            if engine == 'ZIPFORMER':
+                safe['fallback'] = allowed(value.get('fallback'), {
+                    'NO_KEY', 'KEY_ERROR', 'OFFLINE', 'AUTH', 'CONNECT_FAILED', 'TIMEOUT', 'EMPTY', 'ERROR'})
     for key in ('voicedBytes', 'silenceBytesAtEnd'):
         count = integer(value.get(key))
         safe[key] = count if (count is not None and utterance is not None

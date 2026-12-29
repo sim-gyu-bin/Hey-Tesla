@@ -48,7 +48,9 @@ internal fun WakeWordSection(state: DiagnosticState, actions: AppActions) {
     val current = state.wakeWord
     val confirmed = current.phrases
     var editing by remember { mutableStateOf(false) }
-    AppRow("호출어", confirmed?.let { "${it.displayWakeWord}\n${it.displaySentence}" }
+    AppRow("호출어", confirmed?.let {
+        if (it.displayWakeWord.isEmpty()) "없음 (기본) · ${it.displayCommand}" else it.displaySentence
+    }
         ?: if (current.pending) "설정 확인 중" else "호출어 설정 확인 필요",
         AppSymbol.ASSISTANT, enabled = !current.pending,
         subtitleColor = if (current.wakeWordPreferenceFailed) MaterialTheme.colorScheme.error else SecondaryText,
@@ -101,16 +103,19 @@ private fun WakeWordSheet(current: WakeWordState, serviceOn: Boolean, actions: A
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done, autoCorrectEnabled = false),
                 colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = CoolBlue,
                     focusedLabelColor = CoolBlue, cursorColor = CoolBlue, unfocusedBorderColor = Hairline),
-                supportingText = { Text(error ?: "공백을 제외한 한글 4~12음절") },
+                supportingText = { Text(error ?: "비우면 호출어 없음 · 한글 4~12음절") },
             )
             Text("전체 명령 문장", style = MaterialTheme.typography.bodySmall, color = SecondaryText)
-            Text("$normalized ${SpeechCommandPhrases.displayCommand}", style = MaterialTheme.typography.titleMedium)
+            Text(SpeechCommandPhrases.copy(displayWakeWord = normalized).displaySentence,
+                style = MaterialTheme.typography.titleMedium)
+            if (normalized.isEmpty()) Text("음성 대기 중에는 이 문장만으로 명령 후보가 됩니다. 타인이나 재생음도 인식될 수 있어요.",
+                color = AppWarningColor, style = MaterialTheme.typography.bodyMedium)
             if (serviceOn) Text("진행 중인 회차는 기존 호출어를 유지하며 다음 회차부터 적용돼요.",
                 color = SecondaryText, style = MaterialTheme.typography.bodyMedium)
             if (current.phrases == null) Text("호출어를 저장하기 전에는 음성 명령을 사용할 수 없어요.", color = AppWarningColor)
             if (completed && current.saveError != null) {
                 Text(current.saveError, color = MaterialTheme.colorScheme.error)
-                current.phrases?.let { Text("기존 호출어 ‘${it.displayWakeWord}’를 유지합니다.") }
+                current.phrases?.let { Text("기존 명령 문장 ‘${it.displaySentence}’을 유지합니다.") }
             }
             RelayDivider(start = 0, end = 0)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

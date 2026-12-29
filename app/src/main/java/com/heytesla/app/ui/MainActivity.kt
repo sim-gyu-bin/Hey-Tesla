@@ -130,6 +130,8 @@ class MainActivity : ComponentActivity() {
             vehicleServiceBlockedReason = ::vehicleServiceBlockedReason,
             setProductVoiceConsent = runtime::setProductVoiceConsent,
             setProductHaptics = runtime::setProductHaptics,
+            canEditOpenAiKey = runtime::canEditOpenAiKey,
+            updateOpenAiKey = runtime::updateOpenAiKey,
             canEditWakeWord = runtime::canEditWakeWord,
             wakeWordError = runtime::wakeWordError,
             saveWakeWord = runtime::saveWakeWord,

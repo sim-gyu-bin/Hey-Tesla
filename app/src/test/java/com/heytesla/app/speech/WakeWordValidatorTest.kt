@@ -27,7 +27,8 @@ class WakeWordValidatorTest {
 
     @Test fun lengthCountsOnlyCompleteSyllables() {
         val validator = validator("▁가" to -1f, "가" to -1f)
-        assertNotNull(validator.error(""))
+        assertNull(validator.error(""))
+        assertNull(validator.error("  "))
         assertNotNull(validator.error("가 가 가"))
         assertNull(validator.error("가 가 가 가"))
         assertNull(validator.error(List(12) { "가" }.joinToString("  ")))
@@ -78,6 +79,7 @@ class WakeWordValidatorTest {
         assertNull(load(valid).error("가나다라"))
         assertNull(WakeWordValidator.formatError("가나다라"))
         assertNotNull(load(broken).error("가나다라"))
+        assertNotNull(load(broken).error(""))
         assertNotNull(load(valid.filterNot { it.first == "▁열어줘" }).error("가나다라"))
     }
 

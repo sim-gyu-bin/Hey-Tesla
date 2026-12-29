@@ -780,7 +780,7 @@ private fun SpeechDiagnostics(
                 }
             }
             if (selectedMode == SpeechTrialMode.TTS_PCM) {
-                Text("합성 파일은 기본 문장 대조용입니다. 설정한 호출어는 마이크로 시험하세요.")
+                Text("합성 파일은 기존 예시 문장 대조용입니다. 현재 명령은 마이크로 시험하세요.")
             }
             if (expected != null) Text("시험 문장: ${expected.displaySentence}")
             else Text("설정에서 호출어를 확인해 주세요.", color = MaterialTheme.colorScheme.error)
@@ -1263,11 +1263,11 @@ private fun reported(value: Boolean) = if (value) "보고됨" else "보고되지
 /** 문장 판정을 화면 문구로만 옮긴다. 어느 값도 실제 전송·합격으로 표시하지 않는다. */
 private fun commandDecisionLabel(decision: SpeechCommandDecision?) = when (decision) {
     null -> "확인 안 됨 · 판정 없음"
-    SpeechCommandDecision.WAKE_MISSING -> "호출어 없음"
-    SpeechCommandDecision.COMMAND_MISSING -> "호출어 확인 · 명령 없음"
-    SpeechCommandDecision.COMMAND_UNSUPPORTED -> "호출어 확인 · 허용 외"
-    SpeechCommandDecision.COMMAND_CANCELED -> "호출어 확인 · 취소·부정 거절"
-    SpeechCommandDecision.FRUNK_OPEN_CANDIDATE -> "호출어 확인 · 명령 후보 (전송 안 함)"
+    SpeechCommandDecision.WAKE_MISSING -> "설정한 호출어 불일치"
+    SpeechCommandDecision.COMMAND_MISSING -> "명령 없음"
+    SpeechCommandDecision.COMMAND_UNSUPPORTED -> "허용 문장 아님"
+    SpeechCommandDecision.COMMAND_CANCELED -> "취소·부정 거절"
+    SpeechCommandDecision.FRUNK_OPEN_CANDIDATE -> "명령 후보 (전송 안 함)"
 }
 
 private fun dryRunResultLabel(result: DiagnosticCommandResult) = when (result) {

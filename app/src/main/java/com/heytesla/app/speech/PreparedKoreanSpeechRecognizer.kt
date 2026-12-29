@@ -18,7 +18,9 @@ internal data class KoreanSpeechStreamResult(
     val decodeCompleted: Boolean,
     val streamCleanupConfirmed: Boolean,
     val modelReused: Boolean,
-)
+) {
+    override fun toString() = "KoreanSpeechStreamResult(REDACTED, failure=$failure)"
+}
 
 internal data class KoreanSpeechCleanup(
     val streamCleanupConfirmed: Boolean,

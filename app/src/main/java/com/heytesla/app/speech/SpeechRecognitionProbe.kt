@@ -27,7 +27,8 @@ internal enum class SpeechTrialMode(val label: String) {
 
     fun phrasesFor(confirmed: SpeechCommandPhraseSet?) = when (this) {
         DIRECT_MIC, BUFFERED_PCM -> confirmed
-        TTS_PCM, SILENT_PCM -> SpeechCommandPhrases
+        TTS_PCM -> SpeechTrialPhrases
+        SILENT_PCM -> SpeechCommandPhrases
     }
 }
 

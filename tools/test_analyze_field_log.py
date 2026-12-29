@@ -211,6 +211,17 @@ class ProductVoiceDiagnosticTests(unittest.TestCase):
         return record(version=39, event='TESLA_CONNECTION_STARTED',
             wallMs=BASE+offset, elapsedMs=1000+offset)
 
+    def test_transcription_route_only_keeps_fixed_codes(self):
+        points = parse(self.start(), self.row(engine='ZIPFORMER', fallback='AUTH'),
+            self.row(offset=20, engine='OPENAI_LIVE', fallback='PRIVATE'),
+            self.row(offset=30, engine='PRIVATE', fallback='PRIVATE'),
+            self.row(offset=40, engine='ZIPFORMER', fallback='PRIVATE'))['productEvents']
+        rows = [p['productVoiceDiagnostic'] for p in points[1:]]
+        self.assertEqual(rows[0]['fallback'], 'AUTH')
+        self.assertEqual(rows[1]['engine'], 'OPENAI_LIVE')
+        self.assertNotIn('fallback', rows[1])
+        self.assertNotIn('PRIVATE', json.dumps(rows))
+
     def test_truncation_is_counted_separately_without_authorizing_a_command(self):
         report = parse(self.start(), self.row('TRUNCATED', decodeMs=None, recognizerCleanupConfirmed=False))
         session, = report['productSessions']
@@ -242,6 +253,23 @@ class ProductVoiceDiagnosticTests(unittest.TestCase):
         session, = report['productSessions']
         self.assertEqual(session['voiceOutcomes'], {'FAILURE': 7})
         self.assertEqual(session['voiceGuardReasons'], dict.fromkeys(reasons, 1))
+        self.assertEqual(session['commandAcceptedCount'], 0)
+
+    def test_guard_retry_stays_in_same_session_without_counting_as_command(self):
+        reason = 'PRODUCT_VOICE_GUARD_INTERNAL_GAP'
+        def stage(label, offset):
+            return record(version=39, event='PRODUCT_VOICE_STATE_CHANGED',
+                wallMs=BASE+offset, elapsedMs=1000+offset, state={'productVoiceStage': label})
+        report = parse(self.start(),
+            stage('LISTENING', 1), stage('PREPARING', 2),
+            self.row('FAILURE', 3, guardReason=reason, decodeMs=None, recognizerCleanupConfirmed=False),
+            stage('LISTENING', 4),
+            self.row('FAILURE', 5, guardReason=reason, decodeMs=None, recognizerCleanupConfirmed=False),
+            stage('PREPARING', 6), stage('LISTENING', 7),
+            self.row('GRAMMAR_NO_MATCH', 8, recognizerCleanupConfirmed=False))
+        session, = report['productSessions']
+        self.assertEqual(session['voiceGuardReasons'], {reason: 2})
+        self.assertEqual(session['voiceOutcomes'], {'FAILURE': 2, 'GRAMMAR_NO_MATCH': 1})
         self.assertEqual(session['commandAcceptedCount'], 0)
 
     def test_guard_reason_requires_a_schema39_rejected_slice_with_no_decode(self):

@@ -170,41 +170,13 @@ internal class VehicleVinStore private constructor(private val file: File, priva
         if (failure.errno == OsConstants.ENOENT) false else throw failure
     }
 
-    private fun key(create: Boolean): SecretKey {
-        val store = KeyStore.getInstance(PROVIDER).apply { load(null) }
-        if (!store.containsAlias(alias)) {
-            if (!create) throw VehicleVinStorageException("VIN_RESTORE_FAILED")
-            KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, PROVIDER).apply {
-                init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                    .setKeySize(256)
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .setRandomizedEncryptionRequired(true)
-                    .setUserAuthenticationRequired(false)
-                    .setUnlockedDeviceRequired(false)
-                    .build())
-                generateKey()
-            }
-        }
-        val secret = (store.getEntry(alias, null) as? KeyStore.SecretKeyEntry)?.secretKey
-            ?: throw VehicleVinStorageException("VIN_RESTORE_FAILED")
-        val info = SecretKeyFactory.getInstance(KeyProperties.KEY_ALGORITHM_AES, PROVIDER)
-            .getKeySpec(secret, KeyInfo::class.java) as KeyInfo
-        if (info.origin != KeyProperties.ORIGIN_GENERATED || info.keySize != 256 ||
-            info.purposes != (KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT) ||
-            !info.blockModes.contentEquals(arrayOf(KeyProperties.BLOCK_MODE_GCM)) ||
-            !info.encryptionPaddings.contentEquals(arrayOf(KeyProperties.ENCRYPTION_PADDING_NONE)) ||
-            info.isUserAuthenticationRequired
-        ) throw VehicleVinStorageException("VIN_RESTORE_FAILED")
-        return secret
-    }
+    private fun key(create: Boolean): SecretKey = deviceEncryptionKey(alias, create)
 
     private fun backgroundThread() {
         check(Looper.myLooper() != Looper.getMainLooper()) { "VIN_IO_REQUIRES_BACKGROUND" }
     }
 
     private companion object {
-        const val PROVIDER = "AndroidKeyStore"
         const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val KEY_ALIAS = "hey_tesla_vehicle_vin_aes_gcm_v1"
         const val RELATIVE_PATH = "vehicle-vin/registered.enc"
@@ -219,4 +191,33 @@ internal class VehicleVinStore private constructor(private val file: File, priva
         val AAD = "heytesla.vehicle-vin.v1".toByteArray(Charsets.US_ASCII)
         val storageLock = Any()
     }
+}
+
+/** VIN과 음성 자격 증명은 서로 다른 alias와 AAD로 격리한다. */
+internal fun deviceEncryptionKey(alias: String, create: Boolean): SecretKey {
+    val provider = "AndroidKeyStore"
+    val store = KeyStore.getInstance(provider).apply { load(null) }
+    val purposes = KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+    if (!store.containsAlias(alias)) {
+        check(create)
+        KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, provider).apply {
+            init(KeyGenParameterSpec.Builder(alias, purposes)
+                .setKeySize(256)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setRandomizedEncryptionRequired(true)
+                .setUserAuthenticationRequired(false)
+                .setUnlockedDeviceRequired(false)
+                .build())
+            generateKey()
+        }
+    }
+    val secret = (store.getEntry(alias, null) as KeyStore.SecretKeyEntry).secretKey
+    val info = SecretKeyFactory.getInstance(KeyProperties.KEY_ALGORITHM_AES, provider)
+        .getKeySpec(secret, KeyInfo::class.java) as KeyInfo
+    check(info.origin == KeyProperties.ORIGIN_GENERATED && info.keySize == 256 &&
+        info.purposes == purposes && info.blockModes.contentEquals(arrayOf(KeyProperties.BLOCK_MODE_GCM)) &&
+        info.encryptionPaddings.contentEquals(arrayOf(KeyProperties.ENCRYPTION_PADDING_NONE)) &&
+        !info.isUserAuthenticationRequired)
+    return secret
 }

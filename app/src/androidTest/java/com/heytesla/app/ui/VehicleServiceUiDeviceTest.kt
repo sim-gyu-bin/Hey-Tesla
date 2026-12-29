@@ -113,7 +113,7 @@ class VehicleServiceUiDeviceTest {
             host.await { host.runtime.state.value.wakeWord.phrases?.displayWakeWord == "안녕 자동차" }
             clickText("호출어")
             clickText("기본값 복원")
-            awaitNode { it.text?.toString() == "헤이 테슬라 프렁크 열어줘" }
+            awaitNode { it.text?.toString() == "프렁크 열어줘" }
             clickText("취소")
             instrumentation.runOnMainSync {
                 assertTrue(host.runtime.state.value.bleDetectionEnabled)

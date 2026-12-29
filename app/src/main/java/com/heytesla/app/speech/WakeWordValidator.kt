@@ -16,7 +16,8 @@ internal class WakeWordValidator private constructor(
         val normalized = normalize(raw)
         return normalizedFormatError(normalized) ?: when {
             !commandSupported -> "음성 모델이 고정 명령을 지원하지 않아 호출어를 설정할 수 없어요."
-            !isEncodable(normalized) -> "음성 모델이 이 호출어를 지원하지 않아요. 다른 호출어를 입력해 주세요."
+            normalized.isNotEmpty() && !isEncodable(normalized) ->
+                "음성 모델이 이 호출어를 지원하지 않아요. 다른 호출어를 입력해 주세요."
             else -> null
         }
     }
@@ -146,6 +147,7 @@ internal class WakeWordValidator private constructor(
         fun formatError(raw: String): String? = normalizedFormatError(normalize(raw))
 
         private fun normalizedFormatError(normalized: String): String? {
+            if (normalized.isEmpty()) return null
             var syllables = 0
             for (char in normalized) {
                 when (char) {

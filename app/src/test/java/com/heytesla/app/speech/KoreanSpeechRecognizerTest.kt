@@ -15,7 +15,7 @@ import org.junit.Test
 
 /** JNI 자원 경계만 주입하며 실제 prepared owner→제품 정책과 standalone full-close를 검사한다. */
 class KoreanSpeechRecognizerTest {
-    @Test fun widerSearchKeepsTheTwoPhraseBoostAndAcousticSettings() {
+    @Test fun widerSearchKeepsTheAcousticSettingsAndBoostsOnlyTheDefaultCommand() {
         val config = KoreanSpeechRecognizer.config()
         assertEquals("modified_beam_search", config.decodingMethod)
         assertEquals(64, config.maxActivePaths)
@@ -23,8 +23,8 @@ class KoreanSpeechRecognizerTest {
         assertEquals(0f, config.blankPenalty, 0f)
         assertEquals(2, config.modelConfig.numThreads)
         assertEquals(0f, config.featConfig.dither, 0f)
-        assertEquals("헤이 테슬라/프렁크 열어줘", SpeechCommandPhrases.sherpaHotwords)
-        assertEquals("헤이테슬라프렁크열어줘", SpeechCommandPhrases.normalizedSentence)
+        assertEquals("프렁크 열어줘", SpeechCommandPhrases.sherpaHotwords)
+        assertEquals("프렁크열어줘", SpeechCommandPhrases.normalizedSentence)
     }
 
     @Test fun changingTheWakeWordDerivesANewConsistentSnapshotWithoutChangingProductGrammar() {
@@ -33,7 +33,7 @@ class KoreanSpeechRecognizerTest {
         assertEquals("안녕자동차", alternate.normalizedWakeWord)
         assertEquals("안녕자동차프렁크열어줘", alternate.normalizedSentence)
         assertEquals("안녕 자동차/프렁크 열어줘", alternate.sherpaHotwords)
-        assertEquals("헤이 테슬라 프렁크 열어줘", SpeechCommandPhrases.displaySentence)
+        assertEquals("프렁크 열어줘", SpeechCommandPhrases.displaySentence)
     }
 
     @Test fun preparedStreamsKeepTheSameCustomBoostAcrossRetries() {
@@ -52,7 +52,7 @@ class KoreanSpeechRecognizerTest {
         }
     }
 
-    private val exact = "헤이 테슬라 프렁크 열어줘"
+    private val exact = "프렁크 열어줘"
     private val pcm = byteArrayOf(0, 0, 0, -128, -1, 127, -1, -1)
 
     @Test fun standaloneStillLoadsOnceAndRequiresBothNativeReleases() {
@@ -333,7 +333,7 @@ class KoreanSpeechRecognizerTest {
     @Test fun singleNativeFinalTextKeepsWholePhraseNormalizationAndCancelFirstWithoutConfidence() {
         for (canceled in listOf(false, true)) {
             val session = ProductVoiceSession()
-            val backend = NativeBoundary(if (canceled) "$exact 취소" else "헤이 테슬라, 프렁크 열어줘!")
+            val backend = NativeBoundary(if (canceled) "$exact 취소" else "프렁크, 열어줘!")
             val owner = prepare(session, backend)
             recognizing(session)
             val result = owner.decode(pcm, pcm.size)
