@@ -11,6 +11,9 @@ import com.heytesla.app.speech.product.ProductVoicePreload
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -480,7 +483,9 @@ class KoreanSpeechRecognizerTest {
                 val turn = SyntheticVoiceTurn(SyntheticLiveSocket(if (mode == "empty") "" else exact, mode),
                     models = owner)
                 turn.capture(this)
-                if (index == 0) assertTrue(asr.events.isEmpty())
+                if (index == 0 && mode in listOf("live", "timeout", "empty", "error")) {
+                    assertTrue(asr.events.isEmpty())
+                }
                 assertTrue(turn.buffer.verify())
                 val result = turn.decode()
                 assertEquals(mode, exact, result.text)
@@ -498,6 +503,92 @@ class KoreanSpeechRecognizerTest {
         }
     }
 
+    @Test fun earlyFailuresStartLocalBeforeAudioAndVadRunsDuringNativeLoad() = runBlocking {
+        for (mode in listOf("no-key", "corrupt", "offline", "401", "disconnect", "connect-timeout")) {
+            val asr = NativeBoundary(exact)
+            val vad = VadBoundary()
+            val entered = CompletableDeferred<Unit>()
+            val resume = CountDownLatch(1)
+            asr.onLoad = { entered.complete(Unit); check(resume.await(5, TimeUnit.SECONDS)) }
+            val owner = requireNotNull(models(asr, vad, deferLocal = true).owner)
+            val turn = SyntheticVoiceTurn(SyntheticLiveSocket(mode = mode), models = owner)
+            try {
+                assertTrue(turn.beforeStart(this) { true })
+                withTimeout(4000) { entered.await() }
+                turn.feed()
+                assertTrue(turn.buffer.verify())
+                assertEquals(listOf("models", "load"), asr.events)
+                val decoded = async(Dispatchers.IO) { turn.decode() }
+                resume.countDown()
+                val result = decoded.await()
+                assertEquals(exact, result.text)
+                assertEquals(turn.buffer.bytes, result.consumedBytes)
+                assertEquals(1, asr.events.count { it == "load" })
+                assertEquals(1, asr.events.count { it == "decode" })
+            } finally {
+                resume.countDown()
+                turn.route.close()
+                turn.buffer.clear()
+                assertTrue(owner.close().recognizerCleanupConfirmed)
+                assertEquals(1, asr.events.count { it == "recognizerRelease" })
+            }
+        }
+    }
+
+    @Test fun unavailableLocalAfterEarlyFailureSealsBeforeAnySpeech() = runBlocking {
+        for (missing in listOf(false, true)) {
+            val asr = NativeBoundary(exact, setOf("load")).apply { available = !missing }
+            val vad = VadBoundary()
+            val owner = requireNotNull(models(asr, vad, deferLocal = true).owner)
+            val turn = SyntheticVoiceTurn(SyntheticLiveSocket(mode = "disconnect"), models = owner)
+            val started = turn.beforeStart(this) {
+                val failure = withTimeout(4000) { turn.preparationFailure.await() }
+                assertEquals(if (missing) KoreanSpeechFailure.MODEL_MISSING else KoreanSpeechFailure.LOAD_FAILED, failure)
+                true
+            }
+            assertFalse(started)
+            turn.route.close()
+            assertEquals(0, turn.socket.audio.size())
+            assertFalse("stream" in asr.events)
+            assertEquals(missing, owner.close().recognizerCleanupConfirmed)
+            assertEquals(listOf(2, 1), vad.releases)
+        }
+    }
+
+    @Test fun canceledParallelLoadMustReturnAndReleaseBeforeCleanupCanBeConfirmed() = runBlocking {
+        for (releaseFails in listOf(false, true)) {
+            val asr = NativeBoundary(exact, if (releaseFails) setOf("recognizerRelease") else emptySet())
+            val vad = VadBoundary()
+            val entered = CompletableDeferred<Unit>()
+            val closing = CompletableDeferred<Unit>()
+            val resume = CountDownLatch(1)
+            asr.onLoad = { entered.complete(Unit); check(resume.await(5, TimeUnit.SECONDS)) }
+            val owner = requireNotNull(ProductVoiceModels.prepare(asr, vad, {
+                if (entered.isCompleted) closing.complete(Unit)
+                0L
+            }, SpeechCommandPhrases, deferLocal = true) { false }.owner)
+            val turn = SyntheticVoiceTurn(SyntheticLiveSocket(mode = "disconnect"), models = owner)
+            try {
+                assertTrue(turn.beforeStart(this) { true })
+                withTimeout(4000) { entered.await() }
+                turn.stopped = true
+                turn.route.abort()
+                turn.route.close()
+                val drain = async(Dispatchers.IO) { owner.close() }
+                withTimeout(4000) { closing.await() }
+                assertFalse(drain.isCompleted)
+                assertFalse("recognizerRelease" in asr.events)
+                resume.countDown()
+                val cleanup = drain.await()
+                assertSame(cleanup, owner.close())
+                assertEquals(!releaseFails, cleanup.recognizerCleanupConfirmed)
+                assertEquals(listOf(2, 1), vad.releases)
+                assertEquals(1, asr.events.count { it == "recognizerRelease" })
+                assertFalse("stream" in asr.events)
+            } finally { resume.countDown() }
+        }
+    }
+
     @Test fun lazyLoadFailureOrCancellationNeverPublishesALateCommand() = runBlocking {
         for (failure in listOf("load", "recognizerRelease", "expired", "off")) {
             val asr = NativeBoundary(exact, setOf(failure))
@@ -506,7 +597,8 @@ class KoreanSpeechRecognizerTest {
             val session = ProductVoiceSession()
             session.start(); session.beginPreparation(); session.preparationFinished(true, false, null)
             assertTrue(session.beginCapture())
-            val turn = SyntheticVoiceTurn(SyntheticLiveSocket(mode = "401"), models = owner)
+            // commit 후 오류는 병렬 준비가 아니라 decode 내부에서 첫 로드를 수행한다.
+            val turn = SyntheticVoiceTurn(SyntheticLiveSocket(mode = "error"), models = owner)
             turn.capture(this)
             session.captureFinished(true, true)
             assertTrue(turn.buffer.verify() && session.beginRecognition())

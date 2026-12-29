@@ -17,6 +17,8 @@ import com.heytesla.app.speech.product.ProductUtteranceBuffer
 import com.heytesla.app.speech.product.ProductVoiceSession
 import com.heytesla.app.speech.product.SyntheticLiveSocket
 import com.heytesla.app.speech.product.SyntheticVoiceTurn
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import com.heytesla.app.vehicle.frunk.FrunkVoicePolicy
 import com.heytesla.app.vehicle.frunk.TeslaFrunkPolicy
@@ -26,7 +28,7 @@ import com.heytesla.app.vehicle.protocol.TeslaGear
 /** Synthetic final text and cleanup reports, not a microphone/STT or Android-service exercise. */
 internal object TeslaProductVoicePeerScenarios {
     val cases: List<Pair<String, () -> Unit>> = buildList {
-        for (mode in listOf("live", "timeout", "offline", "no-key", "cleanup-failure")) {
+        for (mode in listOf("live", "timeout", "connect-timeout", "disconnect", "offline", "no-key", "cleanup-failure")) {
             add("lease-models-$mode" to {
                 VehiclePeerHarness().use { h ->
                     h.startDrive()
@@ -45,8 +47,17 @@ internal object TeslaProductVoicePeerScenarios {
                         check(owner.beforeCapture(status, { mode != "offline" }) { false } == null)
                         val voice = startVoice(h)
                         val turn = SyntheticVoiceTurn(SyntheticLiveSocket(mode = mode), models = owner)
-                        turn.capture(this)
-                        check(("load" in asr.events) == (mode == "offline" || mode == "no-key"))
+                        if (mode == "connect-timeout" || mode == "disconnect") {
+                            val loading = CompletableDeferred<Unit>()
+                            asr.onLoad = { loading.complete(Unit) }
+                            check(turn.beforeStart(this) { true })
+                            withTimeout(4000) { loading.await() }
+                            check(h.requests.none { it.kind == OfficialTeslaPeer.RequestKind.FRUNK })
+                            turn.feed()
+                        } else {
+                            turn.capture(this)
+                            check(("load" in asr.events) == (mode == "offline" || mode == "no-key"))
+                        }
                         voice.captureFinished(true, true)
                         check(turn.buffer.verify() && voice.beginRecognition())
                         val result = turn.decode()

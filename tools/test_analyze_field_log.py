@@ -222,6 +222,12 @@ class ProductVoiceDiagnosticTests(unittest.TestCase):
         self.assertNotIn('fallback', rows[1])
         self.assertNotIn('PRIVATE', json.dumps(rows))
 
+    def test_live_timeout_phases_and_unclassified_legacy_timeout_remain_distinct(self):
+        codes = ['CONNECT_TIMEOUT', 'FINAL_TIMEOUT', 'TIMEOUT']
+        points = parse(self.start(), *(self.row(offset=10*i, engine='ZIPFORMER', fallback=code)
+                                      for i, code in enumerate(codes, 1)))['productEvents']
+        self.assertEqual([p['productVoiceDiagnostic']['fallback'] for p in points[1:]], codes)
+
     def test_truncation_is_counted_separately_without_authorizing_a_command(self):
         report = parse(self.start(), self.row('TRUNCATED', decodeMs=None, recognizerCleanupConfirmed=False))
         session, = report['productSessions']

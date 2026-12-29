@@ -49,6 +49,13 @@ class OpenAiKeyStoreTest {
         val log = buildString { ProductVoiceDiagnosticJson.appendTo(this, observation) }
         assertTrue(log.contains("\"engine\":\"ZIPFORMER\""))
         assertTrue(log.contains("\"fallback\":\"AUTH\""))
+        for (reason in listOf(VoiceFallback.CONNECT_TIMEOUT, VoiceFallback.FINAL_TIMEOUT)) {
+            val timeout = observation.copy(fallback = reason)
+            assertTrue(buildString { ProductVoiceDiagnosticJson.appendTo(this, timeout) }
+                .contains("\"fallback\":\"${reason.name}\""))
+            assertFalse(buildString { ProductVoiceDiagnosticJson.appendTo(this, timeout, includeGuardReason = false) }
+                .contains("fallback"))
+        }
         val live = buildString { ProductVoiceDiagnosticJson.appendTo(this, observation.copy(engine = VoiceEngine.OPENAI_LIVE)) }
         assertFalse(live.contains("fallback"))
         assertFalse(live.contains("sk-"))

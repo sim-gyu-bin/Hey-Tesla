@@ -142,7 +142,13 @@ internal class ProductVoiceController(
                 if (checkAllowed() != null || !session.beginCapture()) break
                 val utterance = ProductUtteranceBuffer(prepared)
                 val turn = ProductTranscription(phrases, voiceKey.read,
-                    { ProductTranscription.online(app) }, now, { session.stopReason.get() != null })
+                    { ProductTranscription.online(app) }, now, { session.stopReason.get() != null },
+                    onEarlyFailure = {
+                        prepared.warmLocal(scope, { session.stopReason.get() != null }) { failure ->
+                            // IO에서는 녹음 루프와 진동 대기가 공유하는 봉인만 건다. gate·정리는 Main에서 처리한다.
+                            session.stopReason.compareAndSet(null, session.failureReason(failure))
+                        }
+                    })
                 activeTurn = turn
                 val captureStarted = now()
                 var captureMs: Long? = null
@@ -155,14 +161,13 @@ internal class ProductVoiceController(
                         onAudio = turn::append,
                         beforeStart = {
                             withContext(Dispatchers.Main.immediate) {
-                                haptics.beforeRecording(retry, allowed = { checkAllowed() == null })
+                                checkAllowed() == null && turn.beforeStart(scope) {
+                                    haptics.beforeRecording(retry, allowed = { checkAllowed() == null })
+                                }
                             }
                         }) {
                         withContext(Dispatchers.Main.immediate) {
-                            if (checkAllowed() == null) {
-                                publish(ProductVoiceState(ProductVoiceStage.LISTENING))
-                                if (checkAllowed() == null) turn.listening(scope)
-                            }
+                            if (checkAllowed() == null) publish(ProductVoiceState(ProductVoiceStage.LISTENING))
                         }
                     }
                     captureMs = elapsed(captureStarted)
@@ -184,7 +189,9 @@ internal class ProductVoiceController(
                         break
                     }
                     if (captured.failure != null) {
-                        if (session.stopReason.get() == null) terminalStage = ProductVoiceStage.FAILED
+                        if (session.stopReason.get() == null ||
+                            captured.failure == "PRODUCT_VOICE_MODEL_MISSING" ||
+                            captured.failure == "PRODUCT_VOICE_MODEL_LOAD_FAILED") terminalStage = ProductVoiceStage.FAILED
                         session.stop(captured.failure)
                     }
                     if (checkAllowed() != null) break

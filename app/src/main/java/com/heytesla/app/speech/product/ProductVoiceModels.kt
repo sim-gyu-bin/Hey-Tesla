@@ -11,6 +11,9 @@ import com.k2fsa.sherpa.onnx.SileroVadModelConfig
 import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
 import java.io.IOException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 internal interface ProductVad {
     enum class State { QUIET, SPEECH, END }
@@ -19,7 +22,7 @@ internal interface ProductVad {
     fun secondary(window: FloatArray): Boolean
 }
 
-/** 한 lease의 두 Silero와 선택적 Zipformer. 지연 생성도 decode·close와 같은 잠금 안에서만 한다. */
+/** 한 lease의 두 Silero와 선택적 Zipformer. ASR 로드는 VAD를 막지 않고 decode·close만 기다린다. */
 internal class ProductVoiceModels private constructor(
     val phrases: SpeechCommandPhraseSet,
     private val backend: KoreanSpeechRecognizer.Backend,
@@ -59,18 +62,32 @@ internal class ProductVoiceModels private constructor(
     }
 
     private var closed: KoreanSpeechCleanup? = null
+    private val asrLock = Any()
+    @Volatile private var closing = false
+
+    /** 소켓 스레드는 작업만 예약한다. 백그라운드는 VAD 잠금을 잡지 않고, 종료 뒤 도착하면 생성하지 않는다. */
+    fun warmLocal(scope: CoroutineScope, stopped: () -> Boolean, onFailure: (KoreanSpeechFailure) -> Unit) {
+        scope.launch(Dispatchers.IO) {
+            synchronized(asrLock) {
+                if (closing || stopped()) return@synchronized
+                val failure = prepareLocal { closing || stopped() }
+                // 발화 전 대기는 무기한이다. 두 엔진 모두 사용할 수 없으면 다음 PCM을 기다리지 않는다.
+                if (failure != null && !closing && !stopped()) onFailure(failure)
+            }
+        }
+    }
 
     /** 인계·재대기 사이에 음영으로 바뀌면 다음 마이크 개방 전에 로컬 준비를 끝낸다. */
     @Synchronized fun beforeCapture(status: OpenAiKeyStatus, online: () -> Boolean,
         canceled: () -> Boolean): KoreanSpeechFailure? {
         check(closed == null)
-        if (local == null && ProductVoicePreload.deferLocal(status, online)) return null
-        return prepareLocal(canceled)
+        return synchronized(asrLock) {
+            if (local == null && ProductVoicePreload.deferLocal(status, online)) null else prepareLocal(canceled)
+        }
     }
 
     /** local == null은 아직 시도하지 않은 경우뿐이다. 실패·취소 후 같은 lease에서 재생성하지 않는다. */
     private fun prepareLocal(canceled: () -> Boolean): KoreanSpeechFailure? {
-        check(closed == null)
         if (local == null) {
             local = KoreanSpeechPreparation(null, KoreanSpeechFailure.LOAD_FAILED, null, false)
             local = KoreanSpeechRecognizer.prepare(backend, now, phrases, canceled)
@@ -97,21 +114,24 @@ internal class ProductVoiceModels private constructor(
 
     @Synchronized fun decode(utterance: ProductUtteranceBuffer, canceled: () -> Boolean): KoreanSpeechStreamResult {
         check(closed == null && utterance.verifiedBy(this))
-        val failure = prepareLocal(canceled)
-        val recognizer = local?.owner ?: return KoreanSpeechStreamResult(
-            null, failure, null, null, 0, false, true, false)
+        val recognizer = synchronized(asrLock) {
+            val failure = prepareLocal(canceled)
+            local?.owner ?: return KoreanSpeechStreamResult(null, failure, null, null, 0, false, true, false)
+        }
         return recognizer.decode(requireNotNull(utterance.pcm), utterance.bytes, canceled)
     }
 
     /** 기존 recognizer 정리 비트는 제품에서는 두 VAD까지 모두 닫혔을 때만 참이다. */
     @Synchronized fun close(): KoreanSpeechCleanup {
         closed?.let { return it }
+        closing = true
         val start = now()
+        val prepared = synchronized(asrLock) { local }
         val guardClean = release(guard)
         val endpointClean = release(endpoint)
-        val result = local?.owner?.close() ?: KoreanSpeechCleanup(
+        val result = prepared?.owner?.close() ?: KoreanSpeechCleanup(
             streamCleanupConfirmed = true,
-            recognizerCleanupConfirmed = local?.recognizerCleanupConfirmed ?: true,
+            recognizerCleanupConfirmed = prepared?.recognizerCleanupConfirmed ?: true,
             cleanupMs = 0L,
         )
         return result.copy(

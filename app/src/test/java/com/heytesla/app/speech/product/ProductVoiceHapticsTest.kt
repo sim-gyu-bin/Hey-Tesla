@@ -24,10 +24,10 @@ class ProductVoiceHapticsTest {
 
     @Test fun allPulsesRequestMaximumAmplitudeAndGapsStaySilent() {
         for ((signal, pattern) in mapOf(
-            Signal.LISTENING_READY to longArrayOf(0, 100, 70, 100),
-            Signal.RETRY_LISTENING to longArrayOf(0, 75, 60, 75),
-            Signal.FRUNK_ACK to longArrayOf(0, 220),
-            Signal.TERMINAL_FAILURE to longArrayOf(0, 180, 90, 180),
+            Signal.LISTENING_READY to longArrayOf(0, 180, 90, 180),
+            Signal.RETRY_LISTENING to longArrayOf(0, 120, 80, 120),
+            Signal.FRUNK_ACK to longArrayOf(0, 300),
+            Signal.TERMINAL_FAILURE to longArrayOf(0, 220, 100, 220),
         )) {
             assertArrayEquals(pattern, signal.timings)
             assertArrayEquals(if (signal == Signal.FRUNK_ACK) intArrayOf(0, 255)
@@ -46,7 +46,7 @@ class ProductVoiceHapticsTest {
                 elapsed += it
             }
             assertTrue(canStart)
-            assertEquals(if (retry) 310L else 370L, elapsed)
+            assertEquals(if (retry) 420L else 550L, elapsed)
         }
         feedback.finished(false)
         assertEquals(listOf(Signal.LISTENING_READY, Signal.RETRY_LISTENING), motor.pulses)

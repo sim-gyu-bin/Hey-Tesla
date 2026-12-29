@@ -19,7 +19,7 @@ internal fun interface LiveTransport {
 
 internal object OpenAiTransport : LiveTransport {
     private val client by lazy {
-        OkHttpClient.Builder().connectTimeout(1800, TimeUnit.MILLISECONDS)
+        OkHttpClient.Builder().connectTimeout(ProductTranscription.CONNECT_MS, TimeUnit.MILLISECONDS)
             .writeTimeout(2, TimeUnit.SECONDS).retryOnConnectionFailure(false)
             .followRedirects(false).followSslRedirects(false).build()
     }
@@ -36,6 +36,7 @@ internal class LiveTranscription(
     private val phrases: SpeechCommandPhraseSet,
     private val stopped: () -> Boolean,
     private val now: () -> Long,
+    private val onEarlyFailure: () -> Unit,
 ) : WebSocketListener() {
     private val ready = CompletableDeferred<Boolean>()
     private val finished = CompletableDeferred<Unit>()
@@ -46,6 +47,7 @@ internal class LiveTranscription(
     private val cleared = CompletableDeferred<Unit>()
     private var socket: WebSocket? = null
     private var configured = false
+    private var readyBy = 0L
     private var committed = false
     private var item: String? = null
     private var closed = false
@@ -54,10 +56,26 @@ internal class LiveTranscription(
     @Volatile var failure: VoiceFallback? = null
         private set
 
-    @Synchronized fun connect(transport: LiveTransport, key: OpenAiKey) {
-        if (closed || stopped()) return
+    @Synchronized fun startWindow(connectMs: Long) {
+        readyBy = now() + connectMs
+    }
+
+    @Synchronized fun connectionExpired() {
+        if (!configured) fail(VoiceFallback.CONNECT_TIMEOUT)
+    }
+
+    @Synchronized fun preparing(): Boolean {
+        if (!closed && !configured && now() >= readyBy) connectionExpired()
+        return !closed && !stopped()
+    }
+
+    fun connect(transport: LiveTransport, key: OpenAiKey) {
+        if (!preparing()) return
+        // 초기 OkHttp 생성·open이 지연되어도 타이머와 OFF가 소켓 잠금을 기다리지 않는다.
         val opened = transport.open(key, this)
-        if (closed) opened.cancel() else socket = opened
+        synchronized(this) {
+            if (closed || stopped()) opened.cancel() else socket = opened
+        }
     }
 
     suspend fun awaitReady() = ready.await()
@@ -70,7 +88,7 @@ internal class LiveTranscription(
     }
 
     @Synchronized override fun onOpen(webSocket: WebSocket, response: Response) {
-        if (closed || stopped()) { webSocket.cancel(); return }
+        if (!preparing()) { webSocket.cancel(); return }
         socket = webSocket
         val keywords = listOf("프렁크", "트렁크") + phrases.displayWakeWord.split(' ').filter(String::isNotEmpty)
         val transcription = JSONObject().put("model", MODEL).put("languages", JSONArray().put("ko"))
@@ -88,6 +106,7 @@ internal class LiveTranscription(
             val event = JSONObject(text)
             when (event.getString("type")) {
                 "session.updated" -> {
+                    if (!preparing()) return
                     val session = event.getJSONObject("session")
                     val input = session.getJSONObject("audio").getJSONObject("input")
                     val config = input.getJSONObject("transcription")
@@ -120,10 +139,11 @@ internal class LiveTranscription(
         } catch (_: org.json.JSONException) { fail(VoiceFallback.ERROR) }
     }
 
-    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+    @Synchronized override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
         fail(when {
             response?.code == 401 || response?.code == 403 -> VoiceFallback.AUTH
-            t is java.net.SocketTimeoutException -> VoiceFallback.TIMEOUT
+            t is java.net.SocketTimeoutException && committed -> VoiceFallback.FINAL_TIMEOUT
+            t is java.net.SocketTimeoutException && !configured -> VoiceFallback.CONNECT_TIMEOUT
             else -> VoiceFallback.CONNECT_FAILED
         })
     }
@@ -178,6 +198,8 @@ internal class LiveTranscription(
     @Synchronized fun fail(reason: VoiceFallback) {
         if (closed) return
         failure = reason
+        // 마이크·소켓 callback에서는 JNI를 기다리지 않는다. commit 이후에는 decode가 직접 준비한다.
+        if (!clearing && !committed && !stopped()) onEarlyFailure()
         close()
     }
 

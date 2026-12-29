@@ -238,7 +238,8 @@ def product_voice_diagnostic(value, version, event):
             safe['engine'] = engine
             if engine == 'ZIPFORMER':
                 safe['fallback'] = allowed(value.get('fallback'), {
-                    'NO_KEY', 'KEY_ERROR', 'OFFLINE', 'AUTH', 'CONNECT_FAILED', 'TIMEOUT', 'EMPTY', 'ERROR'})
+                    'NO_KEY', 'KEY_ERROR', 'OFFLINE', 'AUTH', 'CONNECT_FAILED', 'EMPTY', 'ERROR',
+                    'CONNECT_TIMEOUT', 'FINAL_TIMEOUT', 'TIMEOUT'})  # v97~98은 구간 미구분
     for key in ('voicedBytes', 'silenceBytesAtEnd'):
         count = integer(value.get(key))
         safe[key] = count if (count is not None and utterance is not None

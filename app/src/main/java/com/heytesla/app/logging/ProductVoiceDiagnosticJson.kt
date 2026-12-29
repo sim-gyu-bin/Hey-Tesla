@@ -1,6 +1,7 @@
 package com.heytesla.app.logging
 
 import com.heytesla.app.speech.product.ProductVoiceDiagnostic
+import com.heytesla.app.speech.product.VoiceEngine
 
 /** 제품 음성 수치와 고정 거절 코드만 투영한다. 정리 미확인을 정상 결과로 기록하지 않는다. */
 internal object ProductVoiceDiagnosticJson {
@@ -35,8 +36,9 @@ internal object ProductVoiceDiagnosticJson {
         // 일반 관측에만 고정 라우팅 코드를 추가한다. 전용 원문 파일의 schema2는 유지한다.
         if (includeGuardReason && captureOutcome && diagnostic.engine != null) {
             append(",\"engine\":").append(FieldJson.quote(diagnostic.engine.name))
-            if (diagnostic.engine == com.heytesla.app.speech.product.VoiceEngine.ZIPFORMER) {
-                diagnostic.fallback?.let { append(",\"fallback\":").append(FieldJson.quote(it.name)) }
+            // 준비·최종 응답 타임아웃을 구별하고, 과거 TIMEOUT을 새 관측으로 만들지 않는다.
+            if (diagnostic.engine == VoiceEngine.ZIPFORMER && diagnostic.fallback != null) {
+                append(",\"fallback\":").append(FieldJson.quote(diagnostic.fallback.name))
             }
         }
         if (includeGuardReason) diagnostic.recordableGuardReason?.let {

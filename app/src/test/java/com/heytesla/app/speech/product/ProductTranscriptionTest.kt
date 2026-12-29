@@ -47,6 +47,7 @@ internal class SyntheticLiveSocket(
             .code(mode.toIntOrNull() ?: 101).message("synthetic").build()
         when (mode) {
             "connect-timeout" -> Unit
+            "socket-timeout" -> listener.onFailure(this, java.net.SocketTimeoutException(), null)
             "disconnect", "401", "403", "503" -> listener.onFailure(this, IOException("private"), response)
             else -> listener.onOpen(this, response)
         }
@@ -75,6 +76,7 @@ internal class SyntheticLiveSocket(
                 event("input_audio_buffer.committed", JSONObject().put("item_id", "turn"))
                 when (mode) {
                     "timeout" -> Unit
+                    "final-socket-timeout" -> events.onFailure(this, java.net.SocketTimeoutException(), null)
                     "error" -> event("error")
                     "wrong-id" -> completed("previous")
                     else -> completed()
@@ -88,7 +90,7 @@ internal class SyntheticLiveSocket(
 internal class SyntheticVoiceTurn(
     val socket: SyntheticLiveSocket = SyntheticLiveSocket(),
     phrases: SpeechCommandPhraseSet = SpeechCommandPhrases,
-    var stopped: Boolean = false,
+    @Volatile var stopped: Boolean = false,
     private val models: ProductVoiceModels? = null,
 ) : ProductVad {
     private var primary = 0
@@ -96,13 +98,21 @@ internal class SyntheticVoiceTurn(
     var elapsed = 2200L
     var checks = 0
     var localCalls = 0
+    private lateinit var leaseScope: CoroutineScope
+    val preparationFailure = CompletableDeferred<KoreanSpeechFailure>()
     val route = ProductTranscription(phrases, {
         when (socket.mode) {
             "no-key" -> null
             "corrupt" -> throw IOException()
             else -> OpenAiKey.parse("sk-" + "z".repeat(44))
         }
-    }, { checks++; socket.mode != "offline" }, { elapsed }, { stopped }, socket,
+    }, { checks++; socket.mode != "offline" }, { elapsed }, { stopped },
+        onEarlyFailure = {
+            models?.warmLocal(leaseScope, { stopped }) { failure ->
+                stopped = true
+                preparationFailure.complete(failure)
+            }
+        }, transport = socket,
         connectMs = if (socket.mode == "connect-timeout") 30 else 2_000,
         finalMs = if (socket.mode == "timeout") 30 else 2_500)
     val buffer = ProductUtteranceBuffer(models ?: this)
@@ -115,9 +125,18 @@ internal class SyntheticVoiceTurn(
     }
     override fun secondary(window: FloatArray) = ++secondary in 5..24
 
+    suspend fun beforeStart(scope: CoroutineScope, signal: suspend () -> Boolean): Boolean {
+        leaseScope = scope
+        return route.beforeStart(scope, signal)
+    }
+
     suspend fun capture(scope: CoroutineScope, gap: Boolean = false) {
-        route.listening(scope)
+        check(beforeStart(scope) { true })
         if (socket.mode !in listOf("no-key", "offline", "corrupt")) withTimeout(4000) { socket.opened.await() }
+        feed(gap)
+    }
+
+    fun feed(gap: Boolean = false) {
         for (i in 100 * 32 until 960 * 32 step 2) {
             if (gap && i in 400 * 32 until 680 * 32) continue
             pcm[i] = 1; pcm[i+1] = 10
@@ -143,6 +162,50 @@ internal class SyntheticVoiceTurn(
 }
 
 class ProductTranscriptionTest {
+    @Test fun blockedKeyLookupCannotDelayLocalWarmupOrOpenALateSocket() = runBlocking {
+        val socket = SyntheticLiveSocket()
+        val entered = CompletableDeferred<Unit>()
+        val release = java.util.concurrent.CountDownLatch(1)
+        val warm = CompletableDeferred<Unit>()
+        val route = ProductTranscription(SpeechCommandPhrases, {
+            entered.complete(Unit)
+            check(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            OpenAiKey.parse("sk-" + "z".repeat(44))
+        }, { true }, { 0L }, { false }, { warm.complete(Unit) }, socket, connectMs = 500L)
+        try {
+            assertTrue(route.beforeStart(this) { true })
+            withTimeout(4000) { entered.await(); warm.await() }
+            assertEquals(0, socket.connections)
+        } finally {
+            release.countDown()
+            route.close()
+        }
+        assertEquals(0, socket.connections)
+    }
+
+    @Test fun handshakeRunsDuringHapticAndReadinessLossClosesWithoutAudio() = runBlocking {
+        val turn = SyntheticVoiceTurn()
+        var enabled = true
+        var canceled = false
+        val haptics = ProductVoiceHaptics({ true }, object : ProductVoiceHaptics.Driver {
+            override fun play(signal: ProductVoiceHaptics.Signal) = true
+            override fun cancel() { canceled = true }
+        })
+        val canRecord = turn.beforeStart(this) {
+            haptics.beforeRecording(false, { enabled }) {
+                withTimeout(4000) { turn.socket.opened.await() }
+                assertNotNull(turn.socket.config)
+                enabled = false
+                turn.stopped = true
+            }
+        }
+        assertFalse(canRecord)
+        assertTrue(canceled && turn.socket.canceled)
+        assertEquals(0, turn.socket.audio.size())
+        assertEquals(0, turn.socket.commits)
+        turn.route.close()
+    }
+
     @Test fun absentCorruptAndOfflineNeverOpenSocket() = runBlocking {
         for ((mode,reason) in mapOf("no-key" to VoiceFallback.NO_KEY, "corrupt" to VoiceFallback.KEY_ERROR,
             "offline" to VoiceFallback.OFFLINE)) {
@@ -183,8 +246,9 @@ class ProductTranscriptionTest {
     @Test fun failuresTimeoutAndMismatchedItemsFallbackOnceToIdenticalPcm() = runBlocking {
         for ((mode, reason) in mapOf("401" to VoiceFallback.AUTH, "403" to VoiceFallback.AUTH,
             "503" to VoiceFallback.CONNECT_FAILED, "disconnect" to VoiceFallback.CONNECT_FAILED,
-            "drop" to VoiceFallback.CONNECT_FAILED, "timeout" to VoiceFallback.TIMEOUT,
-            "connect-timeout" to VoiceFallback.TIMEOUT, "empty" to VoiceFallback.EMPTY,
+            "drop" to VoiceFallback.CONNECT_FAILED, "timeout" to VoiceFallback.FINAL_TIMEOUT,
+            "socket-timeout" to VoiceFallback.CONNECT_TIMEOUT, "final-socket-timeout" to VoiceFallback.FINAL_TIMEOUT,
+            "connect-timeout" to VoiceFallback.CONNECT_TIMEOUT, "empty" to VoiceFallback.EMPTY,
             "wrong-id" to VoiceFallback.ERROR, "error" to VoiceFallback.ERROR)) {
             val t = SyntheticVoiceTurn(SyntheticLiveSocket(if (mode == "empty") " " else "프렁크 열어줘", mode))
             t.capture(this); assertTrue(t.buffer.verify()); val result = t.decode()
