@@ -1,5 +1,8 @@
 package com.heytesla.app.speech
 
+import com.heytesla.app.speech.product.OpenAiKeyStatus
+import com.heytesla.app.speech.product.SyntheticLiveSocket
+import com.heytesla.app.speech.product.SyntheticVoiceTurn
 import com.heytesla.app.speech.product.ProductUtteranceBuffer
 import com.heytesla.app.speech.product.ProductVad
 import com.heytesla.app.speech.product.ProductVoiceModels
@@ -21,7 +24,7 @@ class KoreanSpeechRecognizerTest {
         assertEquals(64, config.maxActivePaths)
         assertEquals(3f, config.hotwordsScore, 0f)
         assertEquals(0f, config.blankPenalty, 0f)
-        assertEquals(2, config.modelConfig.numThreads)
+        assertEquals(4, config.modelConfig.numThreads)
         assertEquals(0f, config.featConfig.dither, 0f)
         assertEquals("프렁크 열어줘", SpeechCommandPhrases.sherpaHotwords)
         assertEquals("프렁크열어줘", SpeechCommandPhrases.normalizedSentence)
@@ -374,7 +377,7 @@ class KoreanSpeechRecognizerTest {
         assertEquals("PRODUCT_VOICE_NOTIFICATION_STOP", completion.reason)
     }
 
-    private class VadBoundary(
+    internal class VadBoundary(
         private val failLoad: Int = 0,
         private val failRelease: Int = 0,
     ) : ProductVoiceModels.Backend {
@@ -406,8 +409,127 @@ class KoreanSpeechRecognizerTest {
         }
     }
 
-    private fun models(asr: NativeBoundary, vad: VadBoundary, canceled: () -> Boolean = { false }) =
-        ProductVoiceModels.prepare(KoreanSpeechRecognizer.prepare(asr, { 0L }), vad, { 0L }, canceled)
+    private fun models(asr: NativeBoundary, vad: VadBoundary, deferLocal: Boolean = false,
+        canceled: () -> Boolean = { false }) =
+        ProductVoiceModels.prepare(asr, vad, { 0L }, SpeechCommandPhrases, deferLocal, canceled)
+
+    @Test fun fileModelsPublishOnlyAfterCompleteCopyAndReuseVerifiedSizes() {
+        val root = java.nio.file.Files.createTempDirectory("zipformer-host").toFile()
+        val config = KoreanSpeechRecognizer.config().modelConfig
+        val names = listOf(config.transducer.encoder, config.transducer.decoder, config.transducer.joiner,
+            config.tokens, config.bpeVocab).map { java.io.File(it).name }
+        val sizes = names.associateWith { it.length.toLong() }
+        assertNull(KoreanSpeechRecognizer.unpack({ root }, sizes) { name ->
+            if (name == names.last()) throw java.io.IOException()
+            name.byteInputStream()
+        })
+        assertNull(KoreanSpeechRecognizer.unpack({ root }, sizes) { "short".byteInputStream() })
+        val incomplete = root.resolve("sherpa-zipformer-ko-v1")
+        assertFalse(incomplete.resolve(".complete").exists())
+        assertEquals(0L, incomplete.resolve("${names.last()}.part").length())
+        val dir = requireNotNull(KoreanSpeechRecognizer.unpack({ root }, sizes) {
+            assertEquals(names.last(), it)
+            it.byteInputStream()
+        })
+        val files = KoreanSpeechRecognizer.config(dir.absolutePath).modelConfig
+        for (path in listOf(files.transducer.encoder, files.transducer.decoder, files.transducer.joiner,
+            files.tokens, files.bpeVocab)) {
+            val file = java.io.File(path)
+            assertEquals(dir, file.parentFile)
+            assertEquals(file.name, file.readText())
+        }
+        assertEquals(dir, KoreanSpeechRecognizer.unpack({ root }, sizes) { error("중복 전개") })
+        val invalid = sizes + (names.last() to sizes.getValue(names.last()) + 1)
+        assertNull(KoreanSpeechRecognizer.unpack({ root }, invalid) { throw java.io.IOException() })
+        assertNull(KoreanSpeechRecognizer.unpack({ throw SecurityException() }, sizes) { error("접근 불가") })
+    }
+
+    @Test fun preloadSelectsLocalBeforeCaptureUnlessBothRegisteredAndOnline() = runBlocking {
+        for (status in OpenAiKeyStatus.entries) for (online in listOf(true, false)) {
+            val eager = status != OpenAiKeyStatus.REGISTERED || !online
+            val asr = NativeBoundary(exact)
+            val vad = VadBoundary()
+            val preload = ProductVoicePreload(SpeechCommandPhrases)
+            preload.start(this) { canceled ->
+                models(asr, vad, ProductVoicePreload.deferLocal(status) {
+                    check(status == OpenAiKeyStatus.REGISTERED)
+                    online
+                }, canceled)
+            }
+            val owner = requireNotNull(preload.take(true)?.owner)
+            assertEquals(2, vad.loads)
+            assertEquals(if (eager) 1 else 0, asr.events.count { it == "load" })
+            assertNull(owner.beforeCapture(status, { online }) { false })
+            assertEquals(if (eager) 1 else 0, asr.events.count { it == "load" })
+            // 재대기 직전 음영으로 전환해도 마이크 개방 전 한 번만 준비한다.
+            assertNull(owner.beforeCapture(status, { false }) { false })
+            assertEquals(1, asr.events.count { it == "load" })
+            assertTrue(owner.close().recognizerCleanupConfirmed)
+            assertEquals(listOf(2, 1), vad.releases)
+        }
+        assertFalse(ProductVoicePreload.deferLocal(OpenAiKeyStatus.REGISTERED) { throw SecurityException() })
+        assertFalse(ProductVoicePreload.deferLocal(OpenAiKeyStatus.REGISTERED) { throw IllegalStateException() })
+    }
+
+    @Test fun liveNeverLoadsLocalAndAllFallbacksReuseOneLeaseOwner() = runBlocking {
+        for (mode in listOf("live", "offline", "disconnect", "401", "timeout", "empty", "error")) {
+            val asr = NativeBoundary(exact)
+            val vad = VadBoundary()
+            val owner = requireNotNull(models(asr, vad, deferLocal = true).owner)
+            repeat(2) { index ->
+                val turn = SyntheticVoiceTurn(SyntheticLiveSocket(if (mode == "empty") "" else exact, mode),
+                    models = owner)
+                turn.capture(this)
+                if (index == 0) assertTrue(asr.events.isEmpty())
+                assertTrue(turn.buffer.verify())
+                val result = turn.decode()
+                assertEquals(mode, exact, result.text)
+                assertEquals(mode != "live" && index == 1, result.modelReused)
+                assertEquals(if (mode == "live") 0 else 1, asr.events.count { it == "load" })
+                turn.buffer.clear()
+            }
+            val cleanup = owner.close()
+            assertTrue(cleanup.streamCleanupConfirmed && cleanup.recognizerCleanupConfirmed)
+            assertEquals(listOf(2, 1), vad.releases)
+            if (mode == "live") assertTrue(asr.events.isEmpty()) else {
+                assertEquals(1, asr.events.count { it == "recognizerRelease" })
+                assertEquals(2, asr.events.count { it == "streamRelease" })
+            }
+        }
+    }
+
+    @Test fun lazyLoadFailureOrCancellationNeverPublishesALateCommand() = runBlocking {
+        for (failure in listOf("load", "recognizerRelease", "expired", "off")) {
+            val asr = NativeBoundary(exact, setOf(failure))
+            val vad = VadBoundary()
+            val owner = requireNotNull(models(asr, vad, deferLocal = true).owner)
+            val session = ProductVoiceSession()
+            session.start(); session.beginPreparation(); session.preparationFinished(true, false, null)
+            assertTrue(session.beginCapture())
+            val turn = SyntheticVoiceTurn(SyntheticLiveSocket(mode = "401"), models = owner)
+            turn.capture(this)
+            session.captureFinished(true, true)
+            assertTrue(turn.buffer.verify() && session.beginRecognition())
+            asr.onLoad = {
+                if (failure == "expired") turn.elapsed += 10_000
+                else { turn.stopped = true; session.stop("DISABLED") }
+            }
+            val result = turn.decode()
+            assertNull(result.text)
+            assertFalse("stream" in asr.events)
+            assertEquals(ProductVoiceSession.Decision.STOP,
+                session.acceptRecognition(result, turn.buffer.bytes, 0, turn.elapsed))
+            session.recognizerClosed(owner.close())
+            val completion = requireNotNull(session.complete(turn.elapsed))
+            assertNull(completion.gate)
+            assertEquals(listOf(2, 1), vad.releases)
+            assertEquals(if (failure == "load") 0 else 1, asr.events.count { it == "recognizerRelease" })
+            if (failure == "load" || failure == "recognizerRelease") {
+                assertFalse(completion.cleanupConfirmed)
+                assertEquals(ProductVoiceSession.CLEANUP_FAILED, completion.reason)
+            } else assertTrue(completion.cleanupConfirmed)
+        }
+    }
 
     @Test fun eitherVadConstructorFailureClosesKnownOwnersButCannotReturnReservation() {
         for (id in 1..2) {
@@ -439,7 +561,7 @@ class KoreanSpeechRecognizerTest {
             assertEquals(KoreanSpeechFailure.CANCELED, preparation.failure)
             assertTrue(preparation.recognizerCleanupConfirmed)
             assertEquals((stopAfter downTo 1).toList(), vad.releases)
-            assertEquals(1, asr.events.count { it == "recognizerRelease" })
+            assertEquals(if (stopAfter == 0) 0 else 1, asr.events.count { it == "recognizerRelease" })
         }
         val vad = VadBoundary(failRelease = 1)
         assertFalse(models(NativeBoundary(exact), vad) { vad.loads == 1 }.recognizerCleanupConfirmed)
@@ -611,7 +733,7 @@ class KoreanSpeechRecognizerTest {
             requireNotNull(backend.acceptedSamples).all { it == 0f })
     }
 
-    private class NativeBoundary(
+    internal class NativeBoundary(
         var finalText: String,
         private val failures: Set<String> = emptySet(),
         private val linkage: Boolean = false,

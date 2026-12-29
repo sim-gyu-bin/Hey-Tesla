@@ -41,6 +41,9 @@ import com.heytesla.app.speech.SpeechCommandPhraseSet
 import com.heytesla.app.speech.product.OpenAiKey
 import com.heytesla.app.speech.product.OpenAiKeyStatus
 import com.heytesla.app.speech.product.OpenAiKeyStore
+import com.heytesla.app.speech.product.ProductTranscription
+import com.heytesla.app.speech.product.ProductVoiceKeySource
+import com.heytesla.app.speech.product.ProductVoicePreload
 import com.heytesla.app.speech.product.reader
 import com.heytesla.app.speech.product.ProductWakeWordPreference
 import com.heytesla.app.speech.product.WakeWordState
@@ -648,10 +651,10 @@ class DiagnosticRuntime private constructor(
     }
 
     // 키 변경과 겹쳐 시작한 lease에는 온라인 사용 권한을 부여하지 않는다.
-    internal fun productVoiceKeySource(id: Long, service: ProductMicrophoneService): () -> OpenAiKey? {
+    internal fun productVoiceKeySource(id: Long, service: ProductMicrophoneService): ProductVoiceKeySource {
         val lease = productVoiceLease
         check(lease != null && lease.id == id && lease.service === service && !lease.sealed)
-        return lease.keyStatus.reader(voiceKeys)
+        return ProductVoiceKeySource(lease.keyStatus, lease.keyStatus.reader(voiceKeys))
     }
 
     internal fun canEditWakeWord(): Boolean = activityVisible && !state.value.wakeWord.pending &&
@@ -705,7 +708,11 @@ class DiagnosticRuntime private constructor(
 
     private fun startVoicePreload(request: TeslaServiceConnectionRequest) {
         val phrases = request.phrases ?: return
-        request.voicePreload.start(scope) { canceled -> ProductVoiceModels.prepare(app.assets, ::now, phrases, canceled) }
+        val status = state.value.openAiKeyStatus
+        request.voicePreload.start(scope) { canceled ->
+            val deferLocal = ProductVoicePreload.deferLocal(status) { ProductTranscription.online(app) }
+            ProductVoiceModels.prepare(app, ::now, phrases, deferLocal, canceled)
+        }
     }
 
     internal suspend fun takeProductModels(id: Long, service: ProductMicrophoneService): ProductVoiceModels.Preparation? {

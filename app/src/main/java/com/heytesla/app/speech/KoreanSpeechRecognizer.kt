@@ -1,6 +1,6 @@
 package com.heytesla.app.speech
 
-import android.content.res.AssetManager
+import android.content.Context
 import android.os.SystemClock
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
@@ -8,6 +8,11 @@ import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OfflineStream
 import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 
 /**
  * sherpa-onnx 그림자 인식 한 회차. 차량 제어·명령 판정에 쓰지 않는다.
@@ -63,6 +68,10 @@ internal object KoreanSpeechRecognizer {
     private const val TOKENS = "tokens.txt"
     private const val BPE_VOCAB = "bpe.vocab"
     private const val SAMPLE_RATE = 16_000
+    private val files = mapOf(
+        ENCODER to 70_784_728L, DECODER to 2_844_692L, JOINER to 2_581_421L,
+        TOKENS to 60_246L, BPE_VOCAB to 132_232L,
+    )
 
     /** 모델·stream의 실제 생성/해제를 관측하는 공통 JNI 주입 경계. */
     interface Backend {
@@ -87,12 +96,12 @@ internal object KoreanSpeechRecognizer {
      * 취소는 native를 강제 중단하지 않는다. JNI 반환과 정리를 기다린 뒤 원문을 폐기한다.
      */
     fun decode(
-        assets: AssetManager,
+        context: Context,
         pcm: ByteArray,
         size: Int,
         phrases: SpeechCommandPhraseSet,
         canceled: () -> Boolean = { false },
-    ): KoreanSpeechResult = decode(pcm, size, AssetBackend(assets), SystemClock::elapsedRealtime, phrases, canceled)
+    ): KoreanSpeechResult = decode(pcm, size, AssetBackend(context), SystemClock::elapsedRealtime, phrases, canceled)
 
     fun decode(
         pcm: ByteArray,
@@ -136,10 +145,10 @@ internal object KoreanSpeechRecognizer {
 
     /** Main 밖에서 준비한다. 생성 중 취소도 실제 JNI 반환·해제까지 기다린다. */
     fun prepare(
-        assets: AssetManager,
+        context: Context,
         phrases: SpeechCommandPhraseSet,
         canceled: () -> Boolean = { false },
-    ): KoreanSpeechPreparation = prepare(AssetBackend(assets), SystemClock::elapsedRealtime, phrases, canceled)
+    ): KoreanSpeechPreparation = prepare(AssetBackend(context), SystemClock::elapsedRealtime, phrases, canceled)
 
     fun prepare(
         backend: Backend,
@@ -148,6 +157,7 @@ internal object KoreanSpeechRecognizer {
         canceled: () -> Boolean = { false },
     ): KoreanSpeechPreparation {
         if (canceled()) return KoreanSpeechPreparation(null, KoreanSpeechFailure.CANCELED, null, true)
+        val started = now()
         val present = try {
             backend.modelsAvailable()
         } catch (_: Exception) {
@@ -157,7 +167,6 @@ internal object KoreanSpeechRecognizer {
         }
         if (!present) return KoreanSpeechPreparation(null, KoreanSpeechFailure.MODEL_MISSING, null, true)
         if (canceled()) return KoreanSpeechPreparation(null, KoreanSpeechFailure.CANCELED, null, true)
-        val started = now()
         val recognizer = try {
             backend.load()
         } catch (_: Exception) {
@@ -175,13 +184,63 @@ internal object KoreanSpeechRecognizer {
         return KoreanSpeechPreparation(owner, null, loadMs, false)
     }
 
-    private class AssetBackend(private val assets: AssetManager) : Backend {
+    class AssetBackend(private val context: Context) : Backend {
+        private var directory: File? = null
+
         override fun modelsAvailable(): Boolean {
-            val present = assets.list(DIR)?.toSet().orEmpty()
-            return present.containsAll(listOf(ENCODER, DECODER, JOINER, TOKENS, BPE_VOCAB))
+            val assets = context.assets
+            if (!assets.list(DIR).orEmpty().toSet().containsAll(files.keys)) return false
+            directory = unpack({ context.noBackupFilesDir }, files) { assets.open("$DIR/$it") }
+            return true
         }
 
-        override fun load(): Recognizer = NativeRecognizer(OfflineRecognizer(assets, config()))
+        override fun load(): Recognizer {
+            val dir = directory
+            // JNI 생성 실패는 소유권 불명이다. 두 번째 생성은 시도하지 않는다.
+            return NativeRecognizer(if (dir == null) OfflineRecognizer(context.assets, config())
+                else OfflineRecognizer(null, config(dir.absolutePath)))
+        }
+    }
+
+    /** 같은 버전의 모델은 불변이다. 부분 파일을 JNI에 넘기지 않고 완료 마커를 마지막에 게시한다. */
+    @Synchronized internal fun unpack(root: () -> File, sizes: Map<String, Long>,
+        open: (String) -> InputStream): File? {
+        try {
+            val dir = File(root(), "sherpa-zipformer-ko-v1")
+            if (!dir.isDirectory && !dir.mkdirs()) return null
+            val marker = File(dir, ".complete")
+            fun valid(file: File, size: Long) = file.isFile && file.length() == size
+            fun matches() = sizes.all { (name, size) -> valid(File(dir, name), size) }
+            if (valid(marker, 1L) && matches()) return dir
+            for ((name, size) in sizes) {
+                val target = File(dir, name)
+                // 중단 전 검증·게시한 인코더를 다시 복사할 추가 공간이 필요하지 않도록 이어서 전개한다.
+                if (valid(target, size)) continue
+                val part = File(dir, "$name.part")
+                part.outputStream().use { output ->
+                    var published = false
+                    try {
+                        val copied = open(name).use { it.copyTo(output, 64 * 1024) }
+                        if (copied != size) return null
+                        output.fd.sync()
+                        Files.move(part.toPath(), target.toPath(), ATOMIC_MOVE)
+                        published = true
+                    } finally {
+                        // 이번에 열어 쓴 임시 파일만 반환한다. 게시된 파일이나 다른 앱 데이터는 건드리지 않는다.
+                        if (!published) output.channel.truncate(0)
+                    }
+                }
+            }
+            if (!matches()) return null
+            val staging = File(dir, ".complete.part")
+            staging.outputStream().use { it.write(1); it.fd.sync() }
+            Files.move(staging.toPath(), marker.toPath(), ATOMIC_MOVE)
+            return dir
+        } catch (_: IOException) {
+            return null
+        } catch (_: SecurityException) {
+            return null
+        }
     }
 
     private class NativeRecognizer(private val recognizer: OfflineRecognizer) : Recognizer {
@@ -196,20 +255,20 @@ internal object KoreanSpeechRecognizer {
         override fun release() = stream.release()
     }
 
-    internal fun config() = OfflineRecognizerConfig(
+    internal fun config(directory: String = DIR) = OfflineRecognizerConfig(
         featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80, dither = 0f),
         modelConfig = OfflineModelConfig(
             transducer = OfflineTransducerModelConfig(
-                encoder = "$DIR/$ENCODER",
-                decoder = "$DIR/$DECODER",
-                joiner = "$DIR/$JOINER",
+                encoder = "$directory/$ENCODER",
+                decoder = "$directory/$DECODER",
+                joiner = "$directory/$JOINER",
             ),
-            tokens = "$DIR/$TOKENS",
-            numThreads = 2,
+            tokens = "$directory/$TOKENS",
+            numThreads = 4,
             provider = "cpu",
             modelType = "transducer",
             modelingUnit = "bpe",
-            bpeVocab = "$DIR/$BPE_VOCAB",
+            bpeVocab = "$directory/$BPE_VOCAB",
         ),
         decodingMethod = "modified_beam_search",
         maxActivePaths = 64,

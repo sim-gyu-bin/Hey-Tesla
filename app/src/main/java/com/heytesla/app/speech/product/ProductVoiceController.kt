@@ -18,6 +18,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal class ProductVoiceKeySource(val status: OpenAiKeyStatus, val read: () -> OpenAiKey?)
+
 /**
  * 한 활성 제품 lease만의 RAM 음성 경로. PCM 저장소와 전역 모델 cache를 사용하지 않는다.
  * Main은 즉시 봉인하며 JNI load/decode/close는 다른 dispatcher에서 순차 반환까지 기다린다.
@@ -27,7 +29,7 @@ internal class ProductVoiceController(
     private val now: () -> Long,
     private val allowed: () -> String?,
     private val phrases: SpeechCommandPhraseSet,
-    private val readVoiceKey: () -> OpenAiKey?,
+    private val voiceKey: ProductVoiceKeySource,
     private val haptics: ProductVoiceHaptics,
     private val takeModels: suspend () -> ProductVoiceModels.Preparation?,
     private val onState: (ProductVoiceState) -> Unit,
@@ -113,17 +115,33 @@ internal class ProductVoiceController(
                 session.stop("PRODUCT_VOICE_MODEL_LOAD_FAILED")
                 return
             }
-            diagnostic(ProductVoiceDiagnostic("PREPARED", loadMs = loadMs,
-                microphoneReleased = session.microphoneReleased,
-                streamCleanupConfirmed = session.streamCleanupConfirmed,
-                recognizerCleanupConfirmed = session.recognizerCleanupConfirmed))
             val prepared = requireNotNull(owner)
             var retry = false
             while (session.stopReason.get() == null) {
                 publish(ProductVoiceState(ProductVoiceStage.PREPARING))
+                if (checkAllowed() != null) break
+                val started = now()
+                val localFailure = withContext(Dispatchers.Default) {
+                    prepared.beforeCapture(voiceKey.status, { ProductTranscription.online(app) }) {
+                        session.stopReason.get() != null
+                    }
+                }
+                if (localFailure != null) {
+                    terminalStage = ProductVoiceStage.FAILED
+                    session.stop(session.failureReason(localFailure))
+                    break
+                }
+                if (checkAllowed() != null) break
+                if (!retry) {
+                    loadMs = loadMs?.plus(now() - started)
+                    diagnostic(ProductVoiceDiagnostic("PREPARED", loadMs = loadMs,
+                        microphoneReleased = session.microphoneReleased,
+                        streamCleanupConfirmed = session.streamCleanupConfirmed,
+                        recognizerCleanupConfirmed = session.recognizerCleanupConfirmed))
+                }
                 if (checkAllowed() != null || !session.beginCapture()) break
                 val utterance = ProductUtteranceBuffer(prepared)
-                val turn = ProductTranscription(phrases, readVoiceKey,
+                val turn = ProductTranscription(phrases, voiceKey.read,
                     { ProductTranscription.online(app) }, now, { session.stopReason.get() != null })
                 activeTurn = turn
                 val captureStarted = now()

@@ -9,8 +9,10 @@ import kotlinx.coroutines.delay
 /** Main 직렬 안내 전용. 신호의 전달 여부는 마이크·명령의 허용 조건이 아니다. */
 internal class ProductVoiceHaptics(private val enabled: () -> Boolean, private val driver: Driver) {
     enum class Signal(vararg val timings: Long) {
-        LISTENING_READY(0, 35), RETRY_LISTENING(0, 25, 70, 25),
-        FRUNK_ACK(0, 80), TERMINAL_FAILURE(0, 120, 80, 120),
+        LISTENING_READY(0, 100, 70, 100), RETRY_LISTENING(0, 75, 60, 75),
+        FRUNK_ACK(0, 220), TERMINAL_FAILURE(0, 180, 90, 180);
+
+        val amplitudes = IntArray(timings.size) { if (it % 2 == 0) 0 else 255 }
     }
 
     interface Driver {
@@ -23,8 +25,10 @@ internal class ProductVoiceHaptics(private val enabled: () -> Boolean, private v
         override fun play(signal: Signal): Boolean {
             val motor = vibrator ?: return false
             if (!motor.hasVibrator()) return false
-            motor.vibrate(VibrationEffect.createWaveform(signal.timings, -1),
-                VibrationAttributes.createForUsage(VibrationAttributes.USAGE_NOTIFICATION))
+            val effect = if (motor.hasAmplitudeControl()) {
+                VibrationEffect.createWaveform(signal.timings, signal.amplitudes, -1)
+            } else VibrationEffect.createWaveform(signal.timings, -1)
+            motor.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_NOTIFICATION))
             return true
         }
         override fun cancel() { vibrator?.cancel() }

@@ -22,6 +22,19 @@ class ProductVoiceHapticsTest {
         }
     }
 
+    @Test fun allPulsesRequestMaximumAmplitudeAndGapsStaySilent() {
+        for ((signal, pattern) in mapOf(
+            Signal.LISTENING_READY to longArrayOf(0, 100, 70, 100),
+            Signal.RETRY_LISTENING to longArrayOf(0, 75, 60, 75),
+            Signal.FRUNK_ACK to longArrayOf(0, 220),
+            Signal.TERMINAL_FAILURE to longArrayOf(0, 180, 90, 180),
+        )) {
+            assertArrayEquals(pattern, signal.timings)
+            assertArrayEquals(if (signal == Signal.FRUNK_ACK) intArrayOf(0, 255)
+                else intArrayOf(0, 255, 0, 255), signal.amplitudes)
+        }
+    }
+
     @Test fun readinessAndRetryFinishBeforeRecordingAndDoNotAnnounceAnAck() = runBlocking {
         val motor = Motor()
         val feedback = ProductVoiceHaptics({ true }, motor)
@@ -33,7 +46,7 @@ class ProductVoiceHapticsTest {
                 elapsed += it
             }
             assertTrue(canStart)
-            assertEquals(if (retry) 220L else 135L, elapsed)
+            assertEquals(if (retry) 310L else 370L, elapsed)
         }
         feedback.finished(false)
         assertEquals(listOf(Signal.LISTENING_READY, Signal.RETRY_LISTENING), motor.pulses)

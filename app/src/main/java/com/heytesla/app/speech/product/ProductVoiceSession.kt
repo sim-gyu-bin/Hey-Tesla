@@ -173,7 +173,7 @@ internal class ProductVoiceSession(private val phrases: SpeechCommandPhraseSet =
             if (!cleanupConfirmed) CLEANUP_FAILED else stopReason.get())
     }
 
-    private fun failureReason(failure: KoreanSpeechFailure): String = when (failure) {
+    fun failureReason(failure: KoreanSpeechFailure): String = when (failure) {
         KoreanSpeechFailure.MODEL_MISSING -> "PRODUCT_VOICE_MODEL_MISSING"
         KoreanSpeechFailure.LOAD_FAILED -> "PRODUCT_VOICE_MODEL_LOAD_FAILED"
         KoreanSpeechFailure.DECODE_FAILED -> "PRODUCT_VOICE_DECODE_FAILED"

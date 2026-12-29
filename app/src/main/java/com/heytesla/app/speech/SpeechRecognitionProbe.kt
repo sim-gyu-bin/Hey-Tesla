@@ -390,7 +390,7 @@ internal class SpeechRecognitionProbe(
         fun stopped() = trial.canceled.get() || !runtime.activityVisible || runtime.now() >= trial.session.deadline
         if (stopped()) return null
         val recognized = withContext(Dispatchers.Default) {
-            KoreanSpeechRecognizer.decode(app.assets, pcm, trial.size, trial.phrases, ::stopped)
+            KoreanSpeechRecognizer.decode(app, pcm, trial.size, trial.phrases, ::stopped)
         }
         if (!recognized.cleanupConfirmed) {
             trial.cleanupFailures.add("SHADOW_CLEANUP_FAILED")

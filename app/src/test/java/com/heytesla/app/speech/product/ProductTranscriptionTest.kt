@@ -89,6 +89,7 @@ internal class SyntheticVoiceTurn(
     val socket: SyntheticLiveSocket = SyntheticLiveSocket(),
     phrases: SpeechCommandPhraseSet = SpeechCommandPhrases,
     var stopped: Boolean = false,
+    private val models: ProductVoiceModels? = null,
 ) : ProductVad {
     private var primary = 0
     private var secondary = 0
@@ -104,7 +105,7 @@ internal class SyntheticVoiceTurn(
     }, { checks++; socket.mode != "offline" }, { elapsed }, { stopped }, socket,
         connectMs = if (socket.mode == "connect-timeout") 30 else 2_000,
         finalMs = if (socket.mode == "timeout") 30 else 2_500)
-    val buffer = ProductUtteranceBuffer(this)
+    val buffer = ProductUtteranceBuffer(models ?: this)
     private val pcm = ByteArray(2112 * 32)
     override fun reset() { primary = 0; secondary = 0 }
     override fun primary(window: FloatArray) = when (++primary) {
@@ -131,11 +132,12 @@ internal class SyntheticVoiceTurn(
 
     suspend fun decode(): KoreanSpeechStreamResult {
         val original = buffer.pcm
-        return route.decode(buffer, this) { input, canceled ->
+        return route.decode(buffer, models ?: this) { input, canceled ->
             check(!canceled() && input === buffer && input.pcm === original && input.bytes == 1600 * 32)
             check(pcm.copyOf(input.bytes).contentEquals(requireNotNull(input.pcm).copyOf(input.bytes)))
             localCalls++
-            KoreanSpeechStreamResult(SpeechCommandPhrases.displaySentence, null, 1, 1, input.bytes, true, true, false)
+            models?.decode(input, canceled) ?:
+                KoreanSpeechStreamResult(SpeechCommandPhrases.displaySentence, null, 1, 1, input.bytes, true, true, false)
         }
     }
 }

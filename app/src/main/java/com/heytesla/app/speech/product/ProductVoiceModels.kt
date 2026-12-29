@@ -1,13 +1,12 @@
 package com.heytesla.app.speech.product
 
-import android.content.res.AssetManager
+import android.content.Context
 import com.heytesla.app.speech.KoreanSpeechCleanup
 import com.heytesla.app.speech.KoreanSpeechFailure
 import com.heytesla.app.speech.KoreanSpeechPreparation
 import com.heytesla.app.speech.KoreanSpeechRecognizer
 import com.heytesla.app.speech.SpeechCommandPhraseSet
 import com.heytesla.app.speech.KoreanSpeechStreamResult
-import com.heytesla.app.speech.PreparedKoreanSpeechRecognizer
 import com.k2fsa.sherpa.onnx.SileroVadModelConfig
 import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
@@ -20,9 +19,11 @@ internal interface ProductVad {
     fun secondary(window: FloatArray): Boolean
 }
 
-/** 한 lease에서만 사용하는 Zipformer와 서로 상태를 공유하지 않는 두 Silero 인스턴스. */
+/** 한 lease의 두 Silero와 선택적 Zipformer. 지연 생성도 decode·close와 같은 잠금 안에서만 한다. */
 internal class ProductVoiceModels private constructor(
-    private val recognizer: PreparedKoreanSpeechRecognizer,
+    val phrases: SpeechCommandPhraseSet,
+    private val backend: KoreanSpeechRecognizer.Backend,
+    private var local: KoreanSpeechPreparation?,
     private val endpoint: Detector,
     private val guard: Detector,
     private val now: () -> Long,
@@ -57,8 +58,25 @@ internal class ProductVoiceModels private constructor(
         override fun release() = vad.release()
     }
 
-    val phrases get() = recognizer.phrases
     private var closed: KoreanSpeechCleanup? = null
+
+    /** 인계·재대기 사이에 음영으로 바뀌면 다음 마이크 개방 전에 로컬 준비를 끝낸다. */
+    @Synchronized fun beforeCapture(status: OpenAiKeyStatus, online: () -> Boolean,
+        canceled: () -> Boolean): KoreanSpeechFailure? {
+        check(closed == null)
+        if (local == null && ProductVoicePreload.deferLocal(status, online)) return null
+        return prepareLocal(canceled)
+    }
+
+    /** local == null은 아직 시도하지 않은 경우뿐이다. 실패·취소 후 같은 lease에서 재생성하지 않는다. */
+    private fun prepareLocal(canceled: () -> Boolean): KoreanSpeechFailure? {
+        check(closed == null)
+        if (local == null) {
+            local = KoreanSpeechPreparation(null, KoreanSpeechFailure.LOAD_FAILED, null, false)
+            local = KoreanSpeechRecognizer.prepare(backend, now, phrases, canceled)
+        }
+        return local?.failure
+    }
 
     @Synchronized override fun reset() {
         check(closed == null)
@@ -79,6 +97,9 @@ internal class ProductVoiceModels private constructor(
 
     @Synchronized fun decode(utterance: ProductUtteranceBuffer, canceled: () -> Boolean): KoreanSpeechStreamResult {
         check(closed == null && utterance.verifiedBy(this))
+        val failure = prepareLocal(canceled)
+        val recognizer = local?.owner ?: return KoreanSpeechStreamResult(
+            null, failure, null, null, 0, false, true, false)
         return recognizer.decode(requireNotNull(utterance.pcm), utterance.bytes, canceled)
     }
 
@@ -88,7 +109,11 @@ internal class ProductVoiceModels private constructor(
         val start = now()
         val guardClean = release(guard)
         val endpointClean = release(endpoint)
-        val result = recognizer.close()
+        val result = local?.owner?.close() ?: KoreanSpeechCleanup(
+            streamCleanupConfirmed = true,
+            recognizerCleanupConfirmed = local?.recognizerCleanupConfirmed ?: true,
+            cleanupMs = 0L,
+        )
         return result.copy(
             recognizerCleanupConfirmed = result.recognizerCleanupConfirmed && endpointClean && guardClean,
             cleanupMs = now() - start,
@@ -98,8 +123,9 @@ internal class ProductVoiceModels private constructor(
     companion object {
         private const val MODEL = "silero-vad/silero_vad.int8.onnx"
 
-        fun prepare(assets: AssetManager, now: () -> Long, phrases: SpeechCommandPhraseSet,
-            canceled: () -> Boolean): Preparation {
+        fun prepare(context: Context, now: () -> Long, phrases: SpeechCommandPhraseSet,
+            deferLocal: Boolean, canceled: () -> Boolean): Preparation {
+            val assets = context.assets
             // 누락된 asset을 native 로더에 넘기면 JVM 예외 대신 프로세스가 종료될 수 있다.
             if (canceled()) return Preparation(null, KoreanSpeechFailure.CANCELED, null, true)
             val available = try {
@@ -108,26 +134,27 @@ internal class ProductVoiceModels private constructor(
                 false
             }
             if (!available) return Preparation(null, KoreanSpeechFailure.MODEL_MISSING, null, true)
-            return prepare(KoreanSpeechRecognizer.prepare(assets, phrases, canceled),
-                Backend { config -> NativeDetector(Vad(assets, config)) }, now, canceled)
+            return prepare(KoreanSpeechRecognizer.AssetBackend(context),
+                Backend { config -> NativeDetector(Vad(assets, config)) }, now, phrases, deferLocal, canceled)
         }
 
-        fun prepare(asr: KoreanSpeechPreparation, backend: Backend, now: () -> Long,
-            canceled: () -> Boolean): Preparation {
-            val recognizer = asr.owner ?: return Preparation(null, asr.failure, asr.loadMs,
-                asr.recognizerCleanupConfirmed)
+        fun prepare(asr: KoreanSpeechRecognizer.Backend, backend: Backend, now: () -> Long,
+            phrases: SpeechCommandPhraseSet, deferLocal: Boolean, canceled: () -> Boolean): Preparation {
             val start = now()
-            fun elapsed() = (asr.loadMs ?: 0L) + (now() - start)
+            val local = if (deferLocal) null else KoreanSpeechRecognizer.prepare(asr, now, phrases, canceled)
+            if (local != null && local.owner == null) return Preparation(null, local.failure, local.loadMs,
+                local.recognizerCleanupConfirmed)
+            fun elapsed() = now() - start
             var endpoint: Detector? = null
             var guard: Detector? = null
             fun abort(failure: KoreanSpeechFailure): Preparation {
                 val loadMs = elapsed()
                 val guardClean = release(guard)
                 val endpointClean = release(endpoint)
-                val cleanup = recognizer.close()
+                val cleanup = local?.owner?.close()
                 // 생성 도중 throw한 객체는 주소를 받지 못했다. 나머지를 모두 닫아도 정리 불명이다.
                 val clean = failure != KoreanSpeechFailure.LOAD_FAILED && guardClean && endpointClean &&
-                    cleanup.streamCleanupConfirmed && cleanup.recognizerCleanupConfirmed
+                    cleanup?.streamCleanupConfirmed != false && cleanup?.recognizerCleanupConfirmed != false
                 return Preparation(null, failure, loadMs, clean)
             }
             try {
@@ -139,7 +166,7 @@ internal class ProductVoiceModels private constructor(
                 return abort(KoreanSpeechFailure.LOAD_FAILED)
             }
             if (endpoint == null || guard == null || canceled()) return abort(KoreanSpeechFailure.CANCELED)
-            return Preparation(ProductVoiceModels(recognizer, endpoint, guard, now), null, elapsed(), false)
+            return Preparation(ProductVoiceModels(phrases, asr, local, endpoint, guard, now), null, elapsed(), false)
         }
 
         private fun release(detector: Detector?): Boolean = try {

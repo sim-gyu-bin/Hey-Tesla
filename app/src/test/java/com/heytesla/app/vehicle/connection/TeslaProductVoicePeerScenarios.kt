@@ -2,6 +2,10 @@ package com.heytesla.app.vehicle.connection
 
 import com.heytesla.app.peer.OfficialTeslaPeer
 import com.heytesla.app.speech.KoreanSpeechCleanup
+import com.heytesla.app.speech.KoreanSpeechRecognizerTest.NativeBoundary
+import com.heytesla.app.speech.KoreanSpeechRecognizerTest.VadBoundary
+import com.heytesla.app.speech.product.OpenAiKeyStatus
+import com.heytesla.app.speech.product.ProductVoiceModels
 import com.heytesla.app.speech.KoreanSpeechStreamResult
 import com.heytesla.app.speech.SpeechCommandPhraseSet
 import com.heytesla.app.speech.SpeechCommandPhrases
@@ -22,6 +26,56 @@ import com.heytesla.app.vehicle.protocol.TeslaGear
 /** Synthetic final text and cleanup reports, not a microphone/STT or Android-service exercise. */
 internal object TeslaProductVoicePeerScenarios {
     val cases: List<Pair<String, () -> Unit>> = buildList {
+        for (mode in listOf("live", "timeout", "offline", "no-key", "cleanup-failure")) {
+            add("lease-models-$mode" to {
+                VehiclePeerHarness().use { h ->
+                    h.startDrive()
+                    val asr = NativeBoundary(SpeechCommandPhrases.displaySentence)
+                    val vad = VadBoundary(failRelease = if (mode == "cleanup-failure") 2 else 0)
+                    val status = if (mode == "no-key") OpenAiKeyStatus.ABSENT else OpenAiKeyStatus.REGISTERED
+                    val preload = ProductVoicePreload(SpeechCommandPhrases)
+                    runBlocking {
+                        preload.start(this) { canceled ->
+                            ProductVoiceModels.prepare(asr, vad, { 0L }, SpeechCommandPhrases,
+                                ProductVoicePreload.deferLocal(status) { mode != "offline" }, canceled)
+                        }
+                        check(preload.take(false) == null)
+                        h.replyDrive()
+                        val owner = checkNotNull(preload.take(true)?.owner)
+                        check(owner.beforeCapture(status, { mode != "offline" }) { false } == null)
+                        val voice = startVoice(h)
+                        val turn = SyntheticVoiceTurn(SyntheticLiveSocket(mode = mode), models = owner)
+                        turn.capture(this)
+                        check(("load" in asr.events) == (mode == "offline" || mode == "no-key"))
+                        voice.captureFinished(true, true)
+                        check(turn.buffer.verify() && voice.beginRecognition())
+                        val result = turn.decode()
+                        check(voice.acceptRecognition(result, turn.buffer.bytes, h.clock.elapsed, h.clock.elapsed)
+                            == ProductVoiceSession.Decision.ACCEPTED)
+                        turn.buffer.clear()
+                        check(!voice.cleanupConfirmed)
+                        voice.recognizerClosed(owner.close())
+                        val done = checkNotNull(voice.complete(h.clock.elapsed))
+                        check(vad.releases == listOf(2, 1))
+                        val loads = if (mode == "live" || mode == "cleanup-failure") 0 else 1
+                        check(asr.events.count { it == "load" } == loads)
+                        check(asr.events.count { it == "recognizerRelease" } == loads)
+                        if (mode == "cleanup-failure") {
+                            check(done.reason == ProductVoiceSession.CLEANUP_FAILED && !handoff(done, h))
+                            h.session.cancel(reason = ProductVoiceSession.CLEANUP_FAILED)
+                            assertNoActuator(h)
+                        } else {
+                            check(handoff(done, h) && !handoff(done, h))
+                            h.settle()
+                            check(h.requests.last().kind == OfficialTeslaPeer.RequestKind.DRIVE)
+                            check(h.requests.none { it.kind == OfficialTeslaPeer.RequestKind.FRUNK })
+                            h.replyDrive()
+                            check(h.requests.count { it.kind == OfficialTeslaPeer.RequestKind.FRUNK } == 1)
+                        }
+                    }
+                }
+            })
+        }
         for (scenario in listOf("live", "401", "trunk", "cancel", "park-loss", "guard-retry")) {
             add("hybrid-single-turn-$scenario" to {
                 VehiclePeerHarness().use { h ->
