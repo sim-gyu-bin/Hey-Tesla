@@ -1391,9 +1391,39 @@ class TeslaBleProtocolTest {
         }
     }
 
-    @Test fun helloAckShapeWithNonOkOperationStatusOrOtherPayloadIsRejected() {
+    @Test fun correlatedHelloWaitIsNeitherAckNorAuthenticationAndCannotRenewIdentityOrDeadline() {
+        val wait = UniversalMessage.OperationStatus_E.OPERATIONSTATUS_WAIT_VALUE
+        for (query in TeslaBleQuery.entries) {
+            VehicleFixture(query).use { f ->
+                val hello = f.start()
+                val pending = f.helloAck(hello, operation = wait)
+                val crossed = pending.toBuilder().setRequestUuid(ByteString.copyFrom(ByteArray(16) { 7 })).build()
+                assertWaiting(TeslaBlePhase.HANDSHAKING, null, f.conversation.receive(crossed.toByteArray()))
+                assertEquals("REQUEST_UUID_MISMATCH", f.responseObservations.last().disposition)
+                repeat(2) {
+                    f.clock += 7_000
+                    assertWaiting(TeslaBlePhase.HANDSHAKING, null, f.conversation.receive(pending.toByteArray()))
+                    assertEquals("RESPONSE_WAITING", f.responseObservations.last().disposition)
+                }
+                f.clock += 1_000
+                assertFailed(f.conversation.receive(pending.toByteArray()))
+            }
+        }
+        VehicleFixture().use { f ->
+            val hello = f.start()
+            assertWaiting(TeslaBlePhase.HANDSHAKING, null,
+                f.conversation.receive(f.helloAck(hello, operation = wait).toByteArray()))
+            val status = parseSend(f.conversation.receive(f.handshake(hello).toByteArray()))
+            assertTrue(f.conversation.receive(f.status(status).toByteArray()) is TeslaBleStep.Complete)
+        }
+        assertHelloRejected(TeslaBleAuthEvidence.REQUEST_REJECTED) { fixture, hello ->
+            fixture.helloAck(hello, operation = wait,
+                fault = UniversalMessage.MessageFault_E.MESSAGEFAULT_ERROR_INACTIVE_KEY_VALUE)
+        }
+    }
+
+    @Test fun helloErrorUnknownOperationOrOtherPayloadIsRejected() {
         for (operation in listOf(
-            UniversalMessage.OperationStatus_E.OPERATIONSTATUS_WAIT_VALUE,
             UniversalMessage.OperationStatus_E.OPERATIONSTATUS_ERROR_VALUE,
             7,
         )) {

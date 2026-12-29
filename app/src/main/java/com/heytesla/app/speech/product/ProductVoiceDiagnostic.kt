@@ -36,6 +36,7 @@ data class ProductVoiceDiagnostic(
     val guardReason: ProductVoiceGuardReason? = null,
     val engine: VoiceEngine? = null,
     val fallback: VoiceFallback? = null,
+    val fullLiveGuard: ProductVoiceGuardReason? = null,
 ) {
     internal val recordableGuardReason: ProductVoiceGuardReason?
         get() = guardReason?.takeIf {

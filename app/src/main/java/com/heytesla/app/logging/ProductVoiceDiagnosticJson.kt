@@ -40,9 +40,16 @@ internal object ProductVoiceDiagnosticJson {
             if (diagnostic.engine == VoiceEngine.ZIPFORMER && diagnostic.fallback != null) {
                 append(",\"fallback\":").append(FieldJson.quote(diagnostic.fallback.name))
             }
+            if (diagnostic.engine == VoiceEngine.OPENAI_LIVE && diagnostic.fullLiveGuard != null &&
+                audioClean && outcome != null && utterance != null && utterance > 0 && diagnostic.decodeMs != null) {
+                append(",\"fullLiveGuard\":").append(FieldJson.quote(diagnostic.fullLiveGuard.code))
+            }
         }
         if (includeGuardReason) diagnostic.recordableGuardReason?.let {
             append(",\"guardReason\":").append(FieldJson.quote(it.code))
+            if (diagnostic.engine == null && diagnostic.fallback != null) {
+                append(",\"guardLiveFailure\":").append(FieldJson.quote(diagnostic.fallback.name))
+            }
         }
         append('}')
         Unit

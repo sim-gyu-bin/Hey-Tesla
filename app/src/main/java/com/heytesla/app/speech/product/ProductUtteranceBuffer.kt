@@ -104,11 +104,31 @@ internal class ProductUtteranceBuffer(private val vad: ProductVad) {
     }
 
     /** 실제 입력 부족(EOF 포함)은 거절한다. 앱에서는 AudioRecord 해제 확인 후에만 호출한다. */
-    fun verify(): Boolean {
+    fun verify(): Boolean = verify(null)
+
+    /** 로컬 검증 실패는 그대로다. 완전한 관측만 동기 전송 동안 빌려주고 응답 대기 전에 지운다. */
+    fun verifyForLive(owner: ProductVad, sendFull: (tailQuiet: Boolean) -> Unit): Boolean {
+        check(owner === vad && status == Status.OBSERVED)
+        return verify(sendFull)
+    }
+
+    private fun verify(sendFull: ((Boolean) -> Unit)?): Boolean {
         when (status) {
             Status.OBSERVED -> {
                 guardReason = requireNotNull(guard).rejection(requireNotNull(pcm), vad, window)
-                if (guardReason == null) status = Status.COMPLETE else discard(Status.REJECTED)
+                if (guardReason == null) {
+                    status = Status.COMPLETE
+                } else {
+                    status = Status.REJECTED
+                    try {
+                        if (sendFull != null && guardReason != ProductVoiceGuardReason.TAIL_OBSERVATION_INCOMPLETE) {
+                            bytes = observedBytes
+                            sendFull(requireNotNull(guard).tailQuiet(requireNotNull(pcm)))
+                        }
+                    } finally {
+                        discard(Status.REJECTED)
+                    }
+                }
             }
             Status.WAITING, Status.CAPTURING -> {
                 if (guard != null) guardReason = ProductVoiceGuardReason.TAIL_OBSERVATION_INCOMPLETE

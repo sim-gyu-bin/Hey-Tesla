@@ -9,6 +9,7 @@ import java.io.IOException
 import java.util.Base64
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.Protocol
@@ -37,6 +38,8 @@ internal class SyntheticLiveSocket(
     override fun request() = Request.Builder().url("https://example.invalid/").build()
     override fun queueSize() = 0L
     var onCancel: () -> Unit = {}
+    var onAppend: () -> Unit = {}
+    val committed = CompletableDeferred<Unit>()
     override fun cancel() { canceled = true; onCancel() }
     override fun close(code: Int, reason: String?) = true
     override fun send(bytes: ByteString): Boolean = error("binary input not allowed")
@@ -46,7 +49,7 @@ internal class SyntheticLiveSocket(
         val response = Response.Builder().request(request()).protocol(Protocol.HTTP_1_1)
             .code(mode.toIntOrNull() ?: 101).message("synthetic").build()
         when (mode) {
-            "connect-timeout" -> Unit
+            "connect-timeout", "not-ready" -> Unit
             "socket-timeout" -> listener.onFailure(this, java.net.SocketTimeoutException(), null)
             "disconnect", "401", "403", "503" -> listener.onFailure(this, IOException("private"), response)
             else -> listener.onOpen(this, response)
@@ -68,14 +71,16 @@ internal class SyntheticLiveSocket(
             }
             "input_audio_buffer.append" -> {
                 audio.write(Base64.getDecoder().decode(message.getString("audio")))
+                onAppend()
                 if (mode == "drop") events.onFailure(this, IOException(), null)
             }
             "input_audio_buffer.clear" -> { clears++; event("input_audio_buffer.cleared") }
             "input_audio_buffer.commit" -> {
                 commits++
                 event("input_audio_buffer.committed", JSONObject().put("item_id", "turn"))
+                committed.complete(Unit)
                 when (mode) {
-                    "timeout" -> Unit
+                    "timeout", "manual" -> Unit
                     "final-socket-timeout" -> events.onFailure(this, java.net.SocketTimeoutException(), null)
                     "error" -> event("error")
                     "wrong-id" -> completed("previous")
@@ -100,6 +105,7 @@ internal class SyntheticVoiceTurn(
     var localCalls = 0
     private lateinit var leaseScope: CoroutineScope
     val preparationFailure = CompletableDeferred<KoreanSpeechFailure>()
+    private val setupFailed = CompletableDeferred<Unit>()
     val route = ProductTranscription(phrases, {
         when (socket.mode) {
             "no-key" -> null
@@ -108,6 +114,7 @@ internal class SyntheticVoiceTurn(
         }
     }, { checks++; socket.mode != "offline" }, { elapsed }, { stopped },
         onEarlyFailure = {
+            setupFailed.complete(Unit)
             models?.warmLocal(leaseScope, { stopped }) { failure ->
                 stopped = true
                 preparationFailure.complete(failure)
@@ -123,24 +130,43 @@ internal class SyntheticVoiceTurn(
         in 4..49 -> ProductVad.State.SPEECH
         else -> ProductVad.State.QUIET
     }
-    override fun secondary(window: FloatArray) = ++secondary in 5..24
+    private var guard: ProductVoiceGuardReason? = null
+    override fun secondary(window: FloatArray): Boolean {
+        secondary++
+        return when (guard) {
+            ProductVoiceGuardReason.SECONDARY_NO_SPEECH -> false
+            ProductVoiceGuardReason.SECONDARY_MULTIPLE_REGIONS -> secondary in 5..12 || secondary in 19..24
+            else -> secondary in 5..24
+        }
+    }
 
     suspend fun beforeStart(scope: CoroutineScope, signal: suspend () -> Boolean): Boolean {
         leaseScope = scope
         return route.beforeStart(scope, signal)
     }
 
-    suspend fun capture(scope: CoroutineScope, gap: Boolean = false) {
+    suspend fun capture(scope: CoroutineScope, flag: ProductVoiceGuardReason? = null) {
         check(beforeStart(scope) { true })
-        if (socket.mode !in listOf("no-key", "offline", "corrupt")) withTimeout(4000) { socket.opened.await() }
-        feed(gap)
+        withTimeout(4000) {
+            if (socket.mode in listOf("no-key", "offline", "corrupt")) setupFailed.await()
+            else socket.opened.await()
+        }
+        feed(flag)
     }
 
-    fun feed(gap: Boolean = false) {
+    fun feed(flag: ProductVoiceGuardReason? = null) {
+        guard = flag
         for (i in 100 * 32 until 960 * 32 step 2) {
-            if (gap && i in 400 * 32 until 680 * 32) continue
+            if (flag == ProductVoiceGuardReason.INTERNAL_GAP && i in 400 * 32 until 680 * 32) continue
             pcm[i] = 1; pcm[i+1] = 10
         }
+        val tailMs = when (flag) {
+            ProductVoiceGuardReason.TRAILING_RELATIVE_LEVEL -> 80
+            ProductVoiceGuardReason.TRAILING_ABSOLUTE_LEVEL -> 20
+            else -> 0
+        }
+        for (i in 1660 * 32 until (1660 + tailMs) * 32 step 2) pcm[i + 1] = 10
+        if (flag != null) pcm[pcm.lastIndex - 1] = 71
         for (offset in pcm.indices step 640) {
             val count = minOf(640, pcm.size - offset)
             buffer.append(pcm, count, (offset + count) / 32L, offset)
@@ -148,6 +174,11 @@ internal class SyntheticVoiceTurn(
         }
         check(socket.commits == 0)
     }
+
+    suspend fun review() = route.review(buffer, models ?: this)
+
+    fun fullAudioMatches() = socket.audio.toByteArray().contentEquals(
+        LiveTranscription.resample(pcm, 0, pcm.size, pcm.size))
 
     suspend fun decode(): KoreanSpeechStreamResult {
         val original = buffer.pcm
@@ -251,7 +282,7 @@ class ProductTranscriptionTest {
             "connect-timeout" to VoiceFallback.CONNECT_TIMEOUT, "empty" to VoiceFallback.EMPTY,
             "wrong-id" to VoiceFallback.ERROR, "error" to VoiceFallback.ERROR)) {
             val t = SyntheticVoiceTurn(SyntheticLiveSocket(if (mode == "empty") " " else "프렁크 열어줘", mode))
-            t.capture(this); assertTrue(t.buffer.verify()); val result = t.decode()
+            t.capture(this); assertEquals(ProductTranscription.Review.Verified, t.review()); val result = t.decode()
             assertEquals(mode, reason, t.route.fallback); assertTrue(t.socket.canceled)
             assertEquals(1, t.localCalls); assertEquals(VoiceEngine.ZIPFORMER, t.route.engine)
             assertTrue(result.decodeCompleted); assertEquals(t.buffer.bytes, result.consumedBytes)
@@ -259,13 +290,108 @@ class ProductTranscriptionTest {
         }
     }
 
-    @Test fun rejectedGuardClearsWithoutCommitOrLocalDecode() = runBlocking {
-        val t = SyntheticVoiceTurn(); t.capture(this, gap = true)
-        assertTrue(t.socket.audio.size() > 0); val original = checkNotNull(t.buffer.pcm)
-        assertFalse(t.buffer.verify()); t.route.discard()
+    @Test fun guardedLiveFlushesEverySampleAndWipesBeforeWaitingForFinal() = runBlocking {
+        for (flag in ProductVoiceGuardReason.entries - ProductVoiceGuardReason.TAIL_OBSERVATION_INCOMPLETE) {
+            for (reply in listOf("프렁크 열어줘", "프렁크 열어줘 아니", "취소", "트렁크 열어줘", "")) {
+                val t = SyntheticVoiceTurn(SyntheticLiveSocket(reply))
+                t.capture(this, flag)
+                val original = checkNotNull(t.buffer.pcm)
+                assertTrue(t.socket.audio.size() in 1 until 1600 * 48)
+                val review = t.review() as ProductTranscription.Review.FullLive
+                assertEquals(reply, review.result.text)
+                assertEquals(flag, t.buffer.guardReason)
+                assertEquals(2112 * 32, review.result.consumedBytes)
+                assertTrue(t.fullAudioMatches())
+                assertEquals(1, t.socket.commits)
+                assertFalse(t.buffer.verifiedBy(t))
+                assertNull(t.buffer.pcm)
+                assertTrue(original.all { it == 0.toByte() })
+                assertTrue(runCatching { t.decode() }.exceptionOrNull() is IllegalStateException)
+                assertEquals(0, t.localCalls)
+            }
+        }
+    }
+
+    @Test fun guardedFailuresNeverEnterLocalDecoderOrReuseEarlyPcm() = runBlocking {
+        for ((mode, reason) in mapOf("offline" to VoiceFallback.OFFLINE, "no-key" to VoiceFallback.NO_KEY,
+            "401" to VoiceFallback.AUTH, "not-ready" to VoiceFallback.NOT_READY, "drop" to VoiceFallback.CONNECT_FAILED,
+            "timeout" to VoiceFallback.FINAL_TIMEOUT, "wrong-id" to VoiceFallback.ERROR, "error" to VoiceFallback.ERROR)) {
+            for (flag in listOf(ProductVoiceGuardReason.INTERNAL_GAP, ProductVoiceGuardReason.TRAILING_ABSOLUTE_LEVEL,
+                ProductVoiceGuardReason.TRAILING_RELATIVE_LEVEL)) {
+                val t = SyntheticVoiceTurn(SyntheticLiveSocket(mode = mode))
+                t.capture(this, flag)
+                val original = checkNotNull(t.buffer.pcm)
+                assertEquals(ProductTranscription.Review.Rejected, t.review())
+                assertEquals(mode, reason, t.route.fallback)
+                assertNull(t.route.engine)
+                assertEquals(flag, t.buffer.guardReason)
+                assertEquals(ProductUtteranceBuffer.Status.REJECTED, t.buffer.status)
+                assertNull(t.buffer.pcm)
+                assertTrue(original.all { it == 0.toByte() })
+                assertTrue(runCatching { t.decode() }.exceptionOrNull() is IllegalStateException)
+                assertEquals(0, t.localCalls)
+                if (mode in listOf("timeout", "error", "wrong-id")) assertTrue(t.fullAudioMatches())
+                else assertEquals(0, t.socket.commits)
+            }
+        }
+    }
+
+    @Test fun tailStillActiveCannotAuthorizeEvenWhenServerWouldReturnExactCommand() = runBlocking {
+        val t = SyntheticVoiceTurn()
+        t.capture(this, ProductVoiceGuardReason.INTERNAL_GAP)
+        val pcm = checkNotNull(t.buffer.pcm)
+        for (i in 2092 * 32 until 2112 * 32 step 2) pcm[i + 1] = 12
+        assertEquals(ProductTranscription.Review.Rejected, t.review())
+        assertEquals(VoiceFallback.TAIL_ACTIVE, t.route.fallback)
         assertEquals(ProductVoiceGuardReason.INTERNAL_GAP, t.buffer.guardReason)
-        assertTrue(original.all { it == 0.toByte() }); assertEquals(1, t.socket.clears)
-        assertEquals(0, t.socket.commits); assertEquals(0, t.localCalls); assertTrue(t.socket.canceled)
+        assertTrue(pcm.all { it == 0.toByte() })
+        assertEquals(0, t.socket.commits)
+    }
+
+    @Test fun guardedSensitiveCancellationStopsRatherThanRearming() = runBlocking {
+        val t = SyntheticVoiceTurn(SyntheticLiveSocket("SK-텔레콤 프렁크 열어줘 취 소"))
+        t.capture(this, ProductVoiceGuardReason.TRAILING_RELATIVE_LEVEL)
+        assertEquals(ProductTranscription.Review.Canceled, t.review())
+        assertNull(t.buffer.pcm)
+        assertEquals(0, t.localCalls)
+    }
+
+    @Test fun expiryDuringFullFlushStopsRemainingChunksAndCommit() = runBlocking {
+        val t = SyntheticVoiceTurn()
+        t.capture(this, ProductVoiceGuardReason.INTERNAL_GAP)
+        var chunks = 0
+        t.socket.onAppend = { chunks++; t.elapsed = requireNotNull(t.buffer.startedAt) + 10_000 }
+        assertEquals(ProductTranscription.Review.Rejected, t.review())
+        assertEquals(1, chunks)
+        assertEquals(0, t.socket.commits)
+        assertNull(t.buffer.pcm)
+    }
+
+    @Test fun guardedPcmIsAlreadyZeroWhileFinalTranscriptIsOutstanding() = runBlocking {
+        val t = SyntheticVoiceTurn(SyntheticLiveSocket(mode = "manual"))
+        t.capture(this, ProductVoiceGuardReason.INTERNAL_GAP)
+        val pcm = checkNotNull(t.buffer.pcm)
+        val pending = async { t.review() }
+        withTimeout(2000) { t.socket.committed.await() }
+        assertFalse(pending.isCompleted)
+        assertTrue(pcm.all { it == 0.toByte() })
+        t.stopped = true
+        t.route.abort()
+        t.socket.completed()
+        assertEquals(ProductTranscription.Review.Rejected, pending.await())
+        assertEquals(0, t.localCalls)
+    }
+
+    @Test fun guardedReviewCannotCommitAfterExpiryOrStop() = runBlocking {
+        for (expired in listOf(true, false)) {
+            val t = SyntheticVoiceTurn()
+            t.capture(this, ProductVoiceGuardReason.INTERNAL_GAP)
+            if (expired) t.elapsed = requireNotNull(t.buffer.startedAt) + 10_000 else t.stopped = true
+            assertEquals(ProductTranscription.Review.Rejected, t.review())
+            assertEquals(0, t.socket.commits)
+            assertNull(t.buffer.pcm)
+            assertEquals(0, t.localCalls)
+        }
     }
 
     @Test fun negativeArrivingBeforeDeadlineIsNeverRetriedEvenWhenCleanupRunsLate() = runBlocking {

@@ -43,6 +43,24 @@ class OpenAiKeyStoreTest {
         assertArrayEquals(byteArrayOf(1, 2, 3), other.readBytes())
     }
 
+    @Test fun fullReviewAndFailedReviewAreDistinctAndDoNotChangeDedicatedSchema() {
+        val reason = ProductVoiceGuardReason.INTERNAL_GAP
+        val live = ProductVoiceDiagnostic("ACCEPTED", utteranceBytes = 64_000, decodeMs = 100,
+            microphoneReleased = true, streamCleanupConfirmed = true, recognizerCleanupConfirmed = true,
+            engine = VoiceEngine.OPENAI_LIVE, fullLiveGuard = reason)
+        val failed = live.copy(outcome = "FAILURE", decodeMs = null, engine = null, fullLiveGuard = null,
+            guardReason = reason, fallback = VoiceFallback.FINAL_TIMEOUT)
+        fun json(d: ProductVoiceDiagnostic, general: Boolean = true) =
+            buildString { ProductVoiceDiagnosticJson.appendTo(this, d, general) }
+        assertTrue(json(live).contains("\"fullLiveGuard\":\"${reason.code}\""))
+        assertFalse(json(live).contains("guardReason"))
+        assertTrue(json(failed).contains("\"guardLiveFailure\":\"FINAL_TIMEOUT\""))
+        assertTrue(json(failed).contains("\"guardReason\":\"${reason.code}\""))
+        assertFalse(json(failed).contains("fallback"))
+        assertFalse(json(live, false).contains("fullLiveGuard"))
+        assertFalse(json(failed, false).contains("guardLiveFailure"))
+    }
+
     @Test fun diagnosticProjectionOnlyAllowsFixedRouteCodes() {
         val observation = ProductVoiceDiagnostic("GRAMMAR_NO_MATCH", microphoneReleased = true,
             streamCleanupConfirmed = true, engine = VoiceEngine.ZIPFORMER, fallback = VoiceFallback.AUTH)

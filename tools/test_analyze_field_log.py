@@ -222,6 +222,20 @@ class ProductVoiceDiagnosticTests(unittest.TestCase):
         self.assertNotIn('fallback', rows[1])
         self.assertNotIn('PRIVATE', json.dumps(rows))
 
+    def test_full_live_guard_flags_are_not_counted_as_rejections_or_local_fallbacks(self):
+        code = 'PRODUCT_VOICE_GUARD_INTERNAL_GAP'
+        report = parse(self.start(), self.row(engine='OPENAI_LIVE', fullLiveGuard=code),
+                       self.row('FAILURE', 20, decodeMs=None, guardReason=code, guardLiveFailure='FINAL_TIMEOUT'),
+                       self.row(offset=30, engine='ZIPFORMER', fullLiveGuard=code),
+                       self.row(offset=40, engine='OPENAI_LIVE', fullLiveGuard='PRIVATE', guardLiveFailure='PRIVATE'))
+        rows = [p['productVoiceDiagnostic'] for p in report['productEvents'][1:]]
+        self.assertEqual(rows[0]['fullLiveGuard'], code)
+        self.assertEqual(rows[1]['guardLiveFailure'], 'FINAL_TIMEOUT')
+        self.assertNotIn('fallback', rows[1])
+        self.assertNotIn('fullLiveGuard', rows[2])
+        self.assertNotIn('PRIVATE', json.dumps(rows))
+        self.assertEqual(report['productSessions'][0]['voiceGuardReasons'], {code: 1})
+
     def test_live_timeout_phases_and_unclassified_legacy_timeout_remain_distinct(self):
         codes = ['CONNECT_TIMEOUT', 'FINAL_TIMEOUT', 'TIMEOUT']
         points = parse(self.start(), *(self.row(offset=10*i, engine='ZIPFORMER', fallback=code)

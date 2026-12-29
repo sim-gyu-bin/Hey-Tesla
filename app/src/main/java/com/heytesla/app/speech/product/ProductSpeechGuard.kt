@@ -37,6 +37,15 @@ internal class ProductSpeechGuard(pcm: ByteArray, private val endpoint: Int) {
         threshold = maxOf(200.0, p90 * 0.25)
     }
 
+    /** 전체 전사에만 적용한다. 마지막 60ms에도 활동이 있으면 취소어가 잘린 것과 구분할 수 없다. */
+    fun tailQuiet(pcm: ByteArray): Boolean {
+        val limit = minOf(threshold, ABSOLUTE.toDouble())
+        for (start in requiredBytes - 3 * FRAME until requiredBytes step FRAME) {
+            if (rms(pcm, start, requiredBytes) >= limit) return false
+        }
+        return true
+    }
+
     fun rejection(pcm: ByteArray, vad: ProductVad, window: FloatArray): ProductVoiceGuardReason? {
         // 상대 레벨은 첫 표본, 절대 레벨은 endpoint에 맞춰 각각 20ms씩 자른다.
         var run = 0

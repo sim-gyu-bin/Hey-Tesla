@@ -1,6 +1,8 @@
 package com.heytesla.app.speech.product
 
+import com.heytesla.app.speech.SpeechCommandParser
 import com.heytesla.app.speech.SpeechCommandPhraseSet
+import com.heytesla.app.vehicle.frunk.FrunkVoicePolicy
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
@@ -40,7 +42,7 @@ internal class LiveTranscription(
 ) : WebSocketListener() {
     private val ready = CompletableDeferred<Boolean>()
     private val finished = CompletableDeferred<Unit>()
-    class Final(val text: String?, val receivedAt: Long) {
+    class Final(val text: String?, val receivedAt: Long, val redactedCancellation: Boolean) {
         override fun toString() = "Final(REDACTED)"
     }
     private var result: Final? = null
@@ -49,6 +51,7 @@ internal class LiveTranscription(
     private var configured = false
     private var readyBy = 0L
     private var committed = false
+    private var fullGuardedAudio = false
     private var item: String? = null
     private var closed = false
     private var clearing = false
@@ -128,10 +131,12 @@ internal class LiveTranscription(
                 "conversation.item.input_audio_transcription.completed" -> {
                     if (!committed || item == null || event.opt("item_id") != item) return fail(VoiceFallback.ERROR)
                     val transcript = event.opt("transcript") as? String
-                    if (transcript.isNullOrBlank()) return fail(VoiceFallback.EMPTY)
                     if (result != null) return
+                    if (transcript == null) return fail(VoiceFallback.ERROR)
+                    if (transcript.isBlank() && !fullGuardedAudio) return fail(VoiceFallback.EMPTY)
                     val safe = transcript.takeUnless { it.length > 4096 || it.contains("sk-", ignoreCase = true) }
-                    result = Final(safe, now())
+                    result = Final(safe, now(), safe == null &&
+                        FrunkVoicePolicy.containsCancellation(SpeechCommandParser.normalize(transcript)))
                     finished.complete(Unit)
                 }
                 "error", "conversation.item.input_audio_transcription.failed" -> fail(VoiceFallback.ERROR)
@@ -151,29 +156,36 @@ internal class LiveTranscription(
     override fun onClosing(webSocket: WebSocket, code: Int, reason: String) = fail(VoiceFallback.CONNECT_FAILED)
     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = fail(VoiceFallback.CONNECT_FAILED)
 
-    /** AudioRecord 소유 스레드에서만 현재 확보한 인식 구간을 읽는다. 후행 관측 전용 PCM은 제외한다. */
+    private fun inWindow(buffer: ProductUtteranceBuffer): Boolean {
+        val onset = buffer.startedAt ?: return false
+        return !closed && !stopped() && now() - onset in 0 until FrunkVoicePolicy.COMMAND_MS
+    }
+
+    /** 녹음 중에는 endpoint까지만 보낸다. 가드 거절 시 동기 commit에서만 후행분을 이어 보낸다. */
     @Synchronized fun append(buffer: ProductUtteranceBuffer, flush: Boolean = false) {
         if (!configured || closed || committed || clearing || stopped()) return
         val pcm = buffer.pcm ?: return
         val end = buffer.bytes
-        while (sent < end && !closed && !stopped()) {
+        while (sent < end && inWindow(buffer)) {
             // 80ms 단위. 다음 표본 한 개를 보류해 청크 경계에서도 선형 보간을 이어간다.
             if (!flush && end - sent < CHUNK + 2) return
             val count = minOf(CHUNK, end - sent)
             val converted = resample(pcm, sent, count, end)
             val encoded = try { Base64.getEncoder().encodeToString(converted) } finally { converted.fill(0) }
-            if (!send("{\"type\":\"input_audio_buffer.append\",\"audio\":\"$encoded\"}")) return
+            if (!inWindow(buffer) || !send("{\"type\":\"input_audio_buffer.append\",\"audio\":\"$encoded\"}")) return
             sent += count
         }
     }
 
-    @Synchronized fun commit(buffer: ProductUtteranceBuffer) {
-        check(buffer.status == ProductUtteranceBuffer.Status.COMPLETE && buffer.pcm != null)
-        if (!configured || closed || stopped() || committed || clearing) return
+    @Synchronized fun commit(buffer: ProductUtteranceBuffer): Boolean {
+        val guarded = buffer.status == ProductUtteranceBuffer.Status.REJECTED && buffer.guardReason != null
+        check((guarded || buffer.status == ProductUtteranceBuffer.Status.COMPLETE) && buffer.pcm != null)
+        if (!configured || closed || stopped() || committed || clearing) return false
         append(buffer, flush = true)
-        if (closed || stopped() || sent != buffer.bytes || sent == 0) return
+        if (sent != buffer.bytes || sent == 0 || !inWindow(buffer)) return false
+        fullGuardedAudio = guarded
         committed = true
-        send("{\"type\":\"input_audio_buffer.commit\"}")
+        return send("{\"type\":\"input_audio_buffer.commit\"}")
     }
 
     private fun send(message: String): Boolean {

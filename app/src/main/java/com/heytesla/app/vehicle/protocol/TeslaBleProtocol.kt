@@ -432,6 +432,17 @@ internal class TeslaBleConversation(
                 fail("차량이 키 인증 요청을 거부했습니다", evidence)
             }
         }
+        // HELLO에 한해 상관이 맞는 빈 WAIT는 후속 SESSION_INFO 대기다. ACK·인증·새 요청이 아니다.
+        val operation = response.signedMessageStatus.operationStatus
+        if (operation == UniversalMessage.OperationStatus_E.OPERATIONSTATUS_WAIT &&
+            response.payloadCase == UniversalMessage.RoutableMessage.PayloadCase.PAYLOAD_NOT_SET) {
+            responseDisposition = "RESPONSE_WAITING"
+            return TeslaBleStep.Waiting(TeslaBlePhase.HANDSHAKING)
+        }
+        if (operation != UniversalMessage.OperationStatus_E.OPERATIONSTATUS_OK) {
+            responseDisposition = "RESPONSE_REJECTED"
+            return fail("차량이 키 인증 작업을 완료하지 않았습니다", TeslaBleAuthEvidence.OPERATION_REJECTED)
+        }
         if (response.payloadCase != UniversalMessage.RoutableMessage.PayloadCase.SESSION_INFO) {
             // 공식 internal/dispatcher/dispatcher.go tryStartSession은 payload 없는 GetError(nil)
             // ACK를 받고도 readySignal(session info)을 계속 기다린다. 이는 성공이 아니라 대기다.
@@ -439,14 +450,7 @@ internal class TeslaBleConversation(
                 responseDisposition = "ACK_WAITING"
                 return TeslaBleStep.Waiting(TeslaBlePhase.HANDSHAKING, TeslaBleAuthEvidence.ACKNOWLEDGED)
             }
-            val ackShaped = response.payloadCase == UniversalMessage.RoutableMessage.PayloadCase.PAYLOAD_NOT_SET &&
-                response.hasSignedMessageStatus()
-            return if (ackShaped) {
-                responseDisposition = "RESPONSE_REJECTED"
-                fail("차량이 키 인증 작업을 완료하지 않았습니다", TeslaBleAuthEvidence.OPERATION_REJECTED)
-            } else {
-                fail("차량 키 인증 응답이 올바르지 않습니다", TeslaBleAuthEvidence.UNEXPECTED_PAYLOAD)
-            }
+            return fail("차량 키 인증 응답이 올바르지 않습니다", TeslaBleAuthEvidence.UNEXPECTED_PAYLOAD)
         }
         responseDisposition = "SESSION_INFO_INVALID"
         val encodedInfo = response.sessionInfo.toByteArray()

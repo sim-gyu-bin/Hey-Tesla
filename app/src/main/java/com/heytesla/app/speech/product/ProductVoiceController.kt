@@ -195,11 +195,26 @@ internal class ProductVoiceController(
                         session.stop(captured.failure)
                     }
                     if (checkAllowed() != null) break
-                    // 선전송한 오디오는 아직 미확정이다. 거절 시 commit·로컬 decode 모두 금지한다.
-                    if (!withContext(Dispatchers.Default) { utterance.verify() }) {
+                    val startedAt = requireNotNull(utterance.startedAt)
+                    val recognitionAt = now()
+                    if (recognitionAt < startedAt || recognitionAt - startedAt >= FrunkVoicePolicy.COMMAND_MS) {
+                        session.stop("FRUNK_VOICE_EXPIRED")
+                        break
+                    }
+                    publish(ProductVoiceState(ProductVoiceStage.RECOGNIZING))
+                    if (checkAllowed() != null) break
+                    recognitionStartedAt = startedAt
+                    // 로컬 stream을 열기 전, 마이크 정리가 확인된 CAPTURED에서만 전체 Live를 검토한다.
+                    val review = withContext(Dispatchers.Default) { turn.review(utterance, prepared) }
+                    if (review == ProductTranscription.Review.Canceled) {
+                        session.stop("FRUNK_VOICE_CANCELED")
+                        break
+                    }
+                    if (review == ProductTranscription.Review.Rejected) {
+                        recognitionStartedAt = null
                         rejectedGuard = utterance.guardReason
-                        turn.discard()
-                        // verify는 입력을 이미 소거했다. 재대기에서도 이전 PCM이나 명령을 전달하지 않는다.
+                        turn.close()
+                        if (now() - startedAt !in 0 until FrunkVoicePolicy.COMMAND_MS) session.stop("FRUNK_VOICE_EXPIRED")
                         val blocked = checkAllowed()
                         if (session.retryGuardRejected(utterance.status, rejectedGuard, blocked)) {
                             publish(ProductVoiceState(ProductVoiceStage.PREPARING))
@@ -210,18 +225,14 @@ internal class ProductVoiceController(
                         session.stop(rejectedGuard?.code ?: "PRODUCT_VOICE_UTTERANCE_INCOMPLETE")
                         break
                     }
-                    if (checkAllowed() != null) break
-                    val startedAt = requireNotNull(utterance.startedAt)
-                    val recognitionAt = now()
-                    if (recognitionAt < startedAt || recognitionAt - startedAt >= FrunkVoicePolicy.COMMAND_MS) {
-                        session.stop("FRUNK_VOICE_EXPIRED")
-                        break
-                    }
-                    publish(ProductVoiceState(ProductVoiceStage.RECOGNIZING))
                     if (checkAllowed() != null || !session.beginRecognition()) break
-                    recognitionStartedAt = startedAt
-                    val decoded = withContext(Dispatchers.Default) {
-                        turn.decode(utterance, prepared, prepared::decode)
+                    val decoded = when (review) {
+                        is ProductTranscription.Review.FullLive -> review.result
+                        ProductTranscription.Review.Verified -> withContext(Dispatchers.Default) {
+                            turn.decode(utterance, prepared, prepared::decode)
+                        }
+                        ProductTranscription.Review.Rejected, ProductTranscription.Review.Canceled ->
+                            error("Rejected audio cannot be decoded")
                     }
                     result = decoded
                     recognitionStartedAt = null
@@ -266,7 +277,8 @@ internal class ProductVoiceController(
                         microphoneReleased = session.microphoneReleased,
                         streamCleanupConfirmed = session.streamCleanupConfirmed,
                         recognizerCleanupConfirmed = session.recognizerCleanupConfirmed,
-                        guardReason = rejectedGuard, engine = turn.engine, fallback = turn.fallback)
+                        guardReason = rejectedGuard, engine = turn.engine, fallback = turn.fallback,
+                        fullLiveGuard = utterance.guardReason.takeIf { turn.engine == VoiceEngine.OPENAI_LIVE })
                     utterance.clear()
                     if (decision == ProductVoiceSession.Decision.ACCEPTED) {
                         acceptedDiagnostic = observation

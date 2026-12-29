@@ -38,7 +38,7 @@ internal class FrunkVoicePolicy(
         if (candidates.isNullOrEmpty()) return reject("FRUNK_VOICE_GRAMMAR_BLOCKED")
         // 전체 허용 문법만 비교한다. 공백·구두점 외의 부정·추가어는 제거하지 않는다.
         val normalized = candidates.map(SpeechCommandParser::normalize)
-        if (normalized.any { text -> CANCEL_WORDS.any(text::contains) }) return reject("FRUNK_VOICE_CANCELED")
+        if (normalized.any(::containsCancellation)) return reject("FRUNK_VOICE_CANCELED")
         val index = candidates.indices.firstOrNull {
             candidates[it].length <= SpeechCommandParser.MAX_NORMALIZED_LENGTH &&
                 normalized[it] == phrases.normalizedSentence
@@ -90,6 +90,7 @@ internal class FrunkVoicePolicy(
         const val COMMAND_MS = 10_000L
         const val HANDOFF_MS = 5_000L
         private val CANCEL_WORDS = listOf("취소", "열지마")
+        fun containsCancellation(normalized: String) = CANCEL_WORDS.any(normalized::contains)
 
         /** CONFIDENCE_SCORES는 선택 값이며 미제공은 -1, 이 기기 온디바이스 엔진은 항상 0.0을 준다. 양수 유한값만 실제 점수로 본다. */
         fun scoresAvailable(scores: FloatArray?): Boolean = scores != null && scores.any { it.isFinite() && it > 0f }

@@ -259,6 +259,17 @@ def product_voice_diagnostic(value, version, event):
     if ((outcome in {'EMPTY', 'GRAMMAR_NO_MATCH', 'ACCEPTED'} and not audio_clean) or
             (outcome in {'ACCEPTED', 'CLOSED'} and safe['recognizerCleanupConfirmed'] is not True)):
         safe['outcome'] = None
+    if safe['guardReason'] and 'engine' not in safe:
+        failure = allowed(value.get('guardLiveFailure'), {
+            'NO_KEY', 'KEY_ERROR', 'OFFLINE', 'AUTH', 'CONNECT_FAILED', 'CONNECT_TIMEOUT',
+            'FINAL_TIMEOUT', 'ERROR', 'NOT_READY', 'TAIL_ACTIVE'})
+        if failure:
+            safe['guardLiveFailure'] = failure
+    if (safe.get('engine') == 'OPENAI_LIVE' and audio_clean and utterance and
+            safe['outcome'] and safe['decodeMs'] is not None):
+        flag = allowed(value.get('fullLiveGuard'), PRODUCT_VOICE_GUARD_REASONS)
+        if flag and flag != 'PRODUCT_VOICE_GUARD_TAIL_OBSERVATION_INCOMPLETE':
+            safe['fullLiveGuard'] = flag
     return safe
 
 

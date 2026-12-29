@@ -16,6 +16,47 @@ internal object TeslaConnectionSecurityPeerScenarios {
         return OfficialTeslaPeer.frame(builder.build().toByteArray())
     }
     val cases: List<Pair<String, () -> Unit>> = buildList {
+        for (kind in listOf("once", "twice", "deadline", "fault", "error")) {
+            add("connection-hello-wait-$kind" to {
+                VehiclePeerHarness(OfficialTeslaPeer(autoHandshake = false)).use { h ->
+                    h.start()
+                    val deadline = h.session.stageDeadline
+                    val reply = h.peer.sessionInfoResponse(h.handshakes.single().contextId, h.clock.elapsed)
+                    val pending = rewrite(reply) {
+                        it.clearSessionInfo().clearSignatureData()
+                        it.signedMessageStatus = UniversalMessage.MessageStatus.newBuilder()
+                            .setOperationStatus(if (kind == "error") UniversalMessage.OperationStatus_E.OPERATIONSTATUS_ERROR
+                                else UniversalMessage.OperationStatus_E.OPERATIONSTATUS_WAIT)
+                            .setSignedMessageFaultValue(if (kind == "fault") 1 else 0).build()
+                    }
+                    repeat(if (kind == "twice" || kind == "deadline") 2 else 1) {
+                        h.advance(400)
+                        h.inject(pending); h.settle()
+                        check(h.requests.isEmpty() && h.handshakes.size == 1)
+                        if (kind != "fault" && kind != "error") {
+                            check(h.parkStates.isEmpty() && !h.session.sealed && h.session.stageDeadline == deadline)
+                            check(h.observations.last().disposition == "RESPONSE_WAITING")
+                        }
+                    }
+                    when (kind) {
+                        "fault", "error" -> {
+                            check(h.session.sealed && h.observations.last().disposition == "RESPONSE_REJECTED")
+                            check(h.stopReason == "CONNECTION_PROTOCOL_RESPONSE_INVALID")
+                            check(h.parkStates.single() == (null to h.stopReason))
+                        }
+                        "deadline" -> {
+                            h.advance(deadline - h.clock.elapsed)
+                            check(h.session.sealed && h.stopReason == "DEADLINE_EXPIRED" && h.requests.isEmpty())
+                        }
+                        else -> {
+                            h.inject(reply); h.settle()
+                            h.finishBodyPreflight(); h.replyDrive()
+                            check(h.parkStates.single().second == null)
+                        }
+                    }
+                }
+            })
+        }
         for (kind in listOf("hmac", "missing-tag", "short-tag", "invalid-point", "route", "uuid", "domain")) {
             add("connection-handshake-$kind-cannot-authenticate-or-renew-deadline" to {
                 VehiclePeerHarness(OfficialTeslaPeer(autoHandshake = false)).use { h ->

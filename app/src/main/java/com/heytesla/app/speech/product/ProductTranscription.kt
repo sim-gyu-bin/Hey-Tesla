@@ -16,7 +16,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 enum class VoiceEngine { ZIPFORMER, OPENAI_LIVE }
-enum class VoiceFallback { NO_KEY, KEY_ERROR, OFFLINE, AUTH, CONNECT_FAILED, CONNECT_TIMEOUT, FINAL_TIMEOUT, EMPTY, ERROR }
+enum class VoiceFallback {
+    NO_KEY, KEY_ERROR, OFFLINE, AUTH, CONNECT_FAILED, CONNECT_TIMEOUT, FINAL_TIMEOUT, EMPTY, ERROR, NOT_READY, TAIL_ACTIVE
+}
 
 /** 매번 새로 만든다. 연결 작업은 PCM에 접근하지 않으며 마이크를 열거나 게이트를 소유하지 않는다. */
 internal class ProductTranscription(
@@ -91,6 +93,52 @@ internal class ProductTranscription(
         close()
     }
 
+    sealed interface Review {
+        data object Verified : Review
+        data object Rejected : Review
+        data object Canceled : Review
+        class FullLive(val result: KoreanSpeechStreamResult) : Review
+    }
+
+    /** 마이크 해제 후에만 진입한다. 가드 분기에는 로컬 디코더 자체를 전달하지 않는다. */
+    suspend fun review(buffer: ProductUtteranceBuffer, owner: ProductVad): Review {
+        check(setup != null)
+        val onset = requireNotNull(buffer.startedAt)
+        val start = now()
+        var committed = false
+        var commitAt = 0L
+        val verified = buffer.verifyForLive(owner) { tailQuiet ->
+            commitAt = now()
+            if (!tailQuiet) fallback = VoiceFallback.TAIL_ACTIVE
+            else if (!stopped() && commitAt - onset in 0 until FrunkVoicePolicy.COMMAND_MS) {
+                // session.updated가 아직 없으면 기다리거나 뒷부분만 다시 전송하지 않는다.
+                committed = live.commit(buffer)
+            }
+        }
+        if (verified) return Review.Verified
+
+        // 여기서는 PCM이 이미 소거됐다. 준비 실패·전송 실패·최종 만료 모두 원래 거절 사유를 유지한다.
+        val budget = minOf(finalMs, FrunkVoicePolicy.COMMAND_MS - (commitAt - onset))
+        val final = try {
+            if (committed) withTimeoutOrNull(budget - (now() - commitAt)) { live.awaitFinal() }
+            live.finish()
+        } finally { abort() }
+        val end = now()
+        if (final?.redactedCancellation == true) return Review.Canceled
+        if (!committed || stopped() || end - onset !in 0 until FrunkVoicePolicy.COMMAND_MS ||
+            final?.text == null || final.receivedAt - commitAt !in 0 until budget) {
+            fallback = fallback ?: live.failure ?: when {
+                !committed -> VoiceFallback.NOT_READY
+                final != null && final.text == null -> VoiceFallback.ERROR
+                else -> VoiceFallback.FINAL_TIMEOUT
+            }
+            return Review.Rejected
+        }
+        engine = VoiceEngine.OPENAI_LIVE
+        return Review.FullLive(KoreanSpeechStreamResult(final.text, null, final.receivedAt - start,
+            end - final.receivedAt, buffer.bytes, true, true, false))
+    }
+
     /** verify·마이크 해제 뒤에만 호출. 유효한 부정/불일치 결과를 다른 엔진으로 재시도하지 않는다. */
     suspend fun decode(buffer: ProductUtteranceBuffer, owner: ProductVad,
         local: (ProductUtteranceBuffer, () -> Boolean) -> KoreanSpeechStreamResult): KoreanSpeechStreamResult {
@@ -109,8 +157,7 @@ internal class ProductTranscription(
                 commitAt = now()
                 budget = minOf(finalMs, FrunkVoicePolicy.COMMAND_MS - (commitAt - onset))
                 withTimeoutOrNull(budget) {
-                    live.commit(buffer)
-                    live.awaitFinal()
+                    if (live.commit(buffer)) live.awaitFinal()
                 }
             }
             live.finish()

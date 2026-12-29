@@ -6,6 +6,7 @@ import com.heytesla.app.speech.KoreanSpeechRecognizerTest.NativeBoundary
 import com.heytesla.app.speech.KoreanSpeechRecognizerTest.VadBoundary
 import com.heytesla.app.speech.product.OpenAiKeyStatus
 import com.heytesla.app.speech.product.ProductVoiceModels
+import com.heytesla.app.speech.product.ProductTranscription
 import com.heytesla.app.speech.KoreanSpeechStreamResult
 import com.heytesla.app.speech.SpeechCommandPhraseSet
 import com.heytesla.app.speech.SpeechCommandPhrases
@@ -87,39 +88,51 @@ internal object TeslaProductVoicePeerScenarios {
                 }
             })
         }
-        for (scenario in listOf("live", "401", "trunk", "cancel", "park-loss", "guard-retry")) {
+        for (scenario in listOf("live", "401", "trunk", "cancel", "park-loss", "guard-retry",
+            "full-live", "full-tail", "full-cancel", "full-empty", "full-trunk", "full-park-loss")) {
             add("hybrid-single-turn-$scenario" to {
                 VehiclePeerHarness().use { h ->
                     h.startDrive(); h.replyDrive()
                     val voice = startVoice(h)
                     val text = when (scenario) {
-                        "trunk" -> "트렁크 열어줘"
+                        "trunk", "full-trunk" -> "트렁크 열어줘"
                         "cancel" -> "프렁크 열지 마"
+                        "full-tail" -> "프렁크 열어줘 아니"
+                        "full-cancel" -> "프렁크 열어줘 취소"
+                        "full-empty" -> ""
                         else -> "프렁크 열어줘"
                     }
                     runBlocking {
                         if (scenario == "guard-retry") {
-                            val rejected = SyntheticVoiceTurn()
-                            rejected.capture(this, gap = true)
+                            val rejected = SyntheticVoiceTurn(SyntheticLiveSocket(mode = "error"))
+                            rejected.capture(this, ProductVoiceGuardReason.INTERNAL_GAP)
                             voice.captureFinished(true, true)
-                            check(!rejected.buffer.verify())
-                            rejected.route.discard()
-                            check(rejected.socket.clears == 1 && rejected.socket.commits == 0)
+                            check(rejected.review() == ProductTranscription.Review.Rejected)
+                            check(rejected.fullAudioMatches() && rejected.localCalls == 0 && rejected.buffer.pcm == null)
                             check(voice.retryGuardRejected(rejected.buffer.status, rejected.buffer.guardReason, null))
                             check(voice.beginCapture() && h.requests.none { it.kind == OfficialTeslaPeer.RequestKind.FRUNK })
                         }
                         val turn = SyntheticVoiceTurn(SyntheticLiveSocket(text, scenario))
-                        turn.capture(this)
+                        val guarded = scenario.startsWith("full-")
+                        turn.capture(this, if (guarded) ProductVoiceGuardReason.TRAILING_RELATIVE_LEVEL else null)
                         voice.captureFinished(true, true)
-                        check(turn.buffer.verify() && voice.beginRecognition())
-                        val result = turn.decode()
+                        val review = turn.review()
+                        check(voice.beginRecognition())
+                        val result = if (guarded) {
+                            check(turn.fullAudioMatches() && turn.buffer.pcm == null && turn.socket.commits == 1)
+                            (review as ProductTranscription.Review.FullLive).result
+                        } else {
+                            check(review == ProductTranscription.Review.Verified)
+                            turn.decode()
+                        }
                         check(turn.socket.canceled && turn.localCalls == if (scenario == "401") 1 else 0)
                         val decision = voice.acceptRecognition(result, turn.buffer.bytes, h.clock.elapsed, h.clock.elapsed)
                         turn.buffer.clear()
                         voice.recognizerClosed(KoreanSpeechCleanup(true, true, 1))
                         val done = checkNotNull(voice.complete(h.clock.elapsed))
-                        if (scenario == "trunk" || scenario == "cancel") {
-                            check(decision == if (scenario == "trunk") ProductVoiceSession.Decision.WAIT else ProductVoiceSession.Decision.STOP)
+                        if (scenario in listOf("trunk", "cancel", "full-tail", "full-cancel", "full-empty", "full-trunk")) {
+                            check(decision == if (scenario.endsWith("cancel")) ProductVoiceSession.Decision.STOP
+                                else ProductVoiceSession.Decision.WAIT)
                             check(!handoff(done, h))
                             h.session.cancel(reason = "SYNTHETIC_REJECT")
                             assertNoActuator(h)
@@ -127,14 +140,37 @@ internal object TeslaProductVoicePeerScenarios {
                             check(handoff(done, h) && !handoff(done, h)); h.settle()
                             check(h.requests.last().kind == OfficialTeslaPeer.RequestKind.DRIVE)
                             check(h.requests.none { it.kind == OfficialTeslaPeer.RequestKind.FRUNK })
-                            h.replyDrive(if (scenario == "park-loss") TeslaGear.D else TeslaGear.P)
-                            if (scenario == "park-loss") assertNoActuator(h)
+                            h.replyDrive(if (scenario.endsWith("park-loss")) TeslaGear.D else TeslaGear.P)
+                            if (scenario.endsWith("park-loss")) assertNoActuator(h)
                             else check(h.requests.count { it.kind == OfficialTeslaPeer.RequestKind.FRUNK } == 1)
                         }
                     }
                 }
             })
         }
+        add("guard-live-failures-retain-original-reason-and-two-retries-only" to {
+            VehiclePeerHarness().use { h ->
+                h.startDrive(); h.replyDrive()
+                val voice = startVoice(h)
+                runBlocking {
+                    val flag = ProductVoiceGuardReason.TRAILING_ABSOLUTE_LEVEL
+                    for (mode in listOf("offline", "timeout", "error")) {
+                        val turn = SyntheticVoiceTurn(SyntheticLiveSocket(mode = mode))
+                        turn.capture(this, flag)
+                        voice.captureFinished(true, true)
+                        check(turn.review() == ProductTranscription.Review.Rejected)
+                        check(turn.buffer.guardReason == flag && turn.buffer.pcm == null && turn.localCalls == 0)
+                        val retry = voice.retryGuardRejected(turn.buffer.status, turn.buffer.guardReason, null)
+                        check(retry == (mode != "error") && voice.beginCapture() == retry)
+                    }
+                    check(voice.stopReason.get() == flag.code)
+                }
+                voice.recognizerClosed(KoreanSpeechCleanup(true, true, 1))
+                check(!handoff(checkNotNull(voice.complete(h.clock.elapsed)), h))
+                h.session.cancel(reason = "SYNTHETIC_REJECT")
+                assertNoActuator(h)
+            }
+        })
         add("service-on-wake-word-change-only-next-connection-can-use-new-command" to {
             val custom = SpeechCommandPhrases.copy(displayWakeWord = "안녕 자동차")
             var confirmed = WakeWordState(SpeechCommandPhrases, pending = false)
