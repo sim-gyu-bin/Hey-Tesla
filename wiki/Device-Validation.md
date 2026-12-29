@@ -33,6 +33,20 @@
 |호스트 검증|음성 모델·AAR SHA-256 일치. Python 265건, JVM 913건(차량 Peer 330개 포함) 통과. Peer 별도 실행 성공. Lint 오류 0·경고 23. Debug·AndroidTest APK 빌드 성공, 계측 미실행.|
 |실차 검증 범위|합성 차량과 모의 WebSocket으로 대기 기한·전체 음성 전송·취소 차단을 확인했다. 실제 차량의 후속 인증 응답, 주머니 발화 성공률, Live의 후행 취소어 인식 및 물리 개방은 미검증이다.|
 
+### 0.101.0 WAV 기반 호스트 E2E
+
+JDK 21/25와 NumPy·`sherpa-onnx==1.13.8`이 설치된 Python, 앱과 같은 Silero 모델 자산을 준비한다. 키 파일은 저장소 밖에 두고 다음과 같이 실행한다. 키 파일과 같은 디렉터리에 `.venv/bin/python`이 있으면 실행기가 우선 사용한다.
+
+```sh
+HEY_TESLA_E2E_PYTHON=/path/to/venv/bin/python \
+HEY_TESLA_LIVE_KEY_FILE=/path/to/private/key \
+  ./tools/run_e2e_voice_test.sh
+```
+
+- Yuna 합성 WAV 6종(16kHz mono PCM16)을 실제 Silero 모델과 제품 음성 버퍼·가드·Live 전사·명령 판정에 넣는다. 가상 차량에서 `SESSION_INFO WAIT`, 신선한 P, 단발 ACTION, ACK, 후속 BODY를 검증한다. 실행 결과에는 엔진·가드·전사 대기 시간·가상 ACTION/BODY만 표시한다.
+- 선택적으로 `HEY_TESLA_E2E_EXTRA_WAV_DIR`에 `positive_*.wav` / `negative_*.wav`를 둔다(같은 PCM 규격, 최대 15초). **지정한 파일의 감지된 오디오가 OpenAI에 전송된다.** 전송해도 되는 파일만 넣고 개인 녹음은 저장소 밖에 둔다. 키·파일명·전사 원문은 출력하지 않는다.
+- 키 파일이 없으면 일반 JVM 실행에서 Live 테스트는 건너뛴다. `HEY_TESLA_E2E_PYTHON`만 지정하고 `:app:testDebugUnitTest --tests 'com.heytesla.app.e2e.TeslaVoiceLiveE2ETest'`를 실행하면 여섯 WAV의 실제 Silero 가드 상태와 오프라인 가드 재대기를 검사한다. Android `ProductVoiceController`·AudioRecord, Android JNI, 실차 RF, 공식 폰키, S23 주머니 감쇠는 호스트 검증 범위가 아니다.
+
 ### 0.101.0 실차 확인 순서
 
 - 안전하게 주차하고 후드 주변을 비운 뒤 공식 폰키와 함께 접근한다. 잠금 상태와 진동 시각을 기록하고 준비 진동이 끝난 뒤 설정 문장을 한 번 말한다. 연결 실패 시 `WAIT` 이후 같은 요청에서 검증된 세션 응답 또는 원래 기한의 만료가 관측됐는지 확인한다.

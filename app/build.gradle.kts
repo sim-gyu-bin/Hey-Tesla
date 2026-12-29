@@ -90,6 +90,15 @@ dependencies {
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
 }
 
+// Gradle Test worker는 환경변수를 상속한다. 외부 키/오디오 경로는 입력 캐시·보고서에 기록하지 않는다.
+tasks.withType<Test>().configureEach {
+    val externalE2e = listOf("HEY_TESLA_LIVE_KEY_FILE", "HEY_TESLA_E2E_EXTRA_WAV_DIR", "HEY_TESLA_E2E_PYTHON")
+        .any { !providers.environmentVariable(it).orNull.isNullOrBlank() }
+    inputs.property("externalVoiceE2e", externalE2e)
+    outputs.doNotCacheIf("음성 Live 검증은 실행마다 실제 외부 응답을 측정") { externalE2e }
+    outputs.upToDateWhen { !externalE2e }
+}
+
 // 기기·BLE·RF 없이 실제 생산 consumer를 독립 차량 상대편과 실행한다.
 tasks.register<JavaExec>("runVehiclePeerSimulator") {
     group = "verification"
