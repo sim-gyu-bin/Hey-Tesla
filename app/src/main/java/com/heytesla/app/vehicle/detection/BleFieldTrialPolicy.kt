@@ -45,16 +45,16 @@ internal class BleFieldTrialPolicy(
     private var serviceExpiredAt: Long? = null
 
     /** 중단된 native scan의 무수신 시간은 차량 이탈 증거가 아니다. */
-    fun scanAvailabilityChanged(running: Boolean) {
+    fun scanAvailabilityChanged(running: Boolean, renewing: Boolean = false) {
+        // 같은 세대의 재등록은 양보 시작 시각을 유지하지만 최초 광고 기한을 연장하지 않는다.
+        // 재등록 중 실제 OFF·pause가 뒤따르는 경우에는 이전 후보를 폐기한다.
+        if (!running && !renewing && present && !candidateAttempted) expire()
         if (serviceScanRunning == running) return
         serviceScanRunning = running
         if (running) {
             serviceScanStartedAt = now()
-            if (present) scanFreshUntil = now() + serviceDepartureRemainingMs
-        } else if (present && !candidateAttempted) {
-            // 연결 전 스캔이 끊겼다면 다음 세대의 광고로 양보 시간을 이어받지 않는다.
-            expire()
-        } else if (present) {
+            if (present && candidateAttempted) scanFreshUntil = serviceScanStartedAt + serviceDepartureRemainingMs
+        } else if (present && candidateAttempted) {
             serviceDepartureRemainingMs = ((scanFreshUntil ?: now()) - now())
                 .coerceIn(0L, READ_START_FRESH_MS)
         }

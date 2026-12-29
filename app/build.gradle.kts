@@ -14,8 +14,8 @@ android {
         applicationId = "com.heytesla.app"
         minSdk = 36
         targetSdk = 36
-        versionCode = 99
-        versionName = "0.99.0"
+        versionCode = 100
+        versionName = "0.100.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // sherpa-onnx AAR은 4개 ABI를 담는다. 대상 기기(arm64)만 포함해 APK 증가를 줄인다.
         ndk {
@@ -63,16 +63,16 @@ protobuf {
     }
 }
 
-// 동일 2.21.2 배포 소스의 최소 raw scan 패치 모듈로만 치환한다.
+// 동일 2.22.0 배포 소스의 raw scan·connectedDevice 패치 모듈로만 치환한다.
 configurations.configureEach {
     resolutionStrategy.dependencySubstitution {
-        substitute(module("org.altbeacon:android-beacon-library:2.21.2"))
+        substitute(module("org.altbeacon:android-beacon-library:2.22.0"))
             .using(project(":altbeacon"))
     }
 }
 
 dependencies {
-    implementation("org.altbeacon:android-beacon-library:2.21.2")
+    implementation("org.altbeacon:android-beacon-library:2.22.0")
     implementation("com.google.protobuf:protobuf-javalite:4.36.2")
     implementation(platform("androidx.compose:compose-bom:2026.06.01"))
     implementation("androidx.activity:activity-compose:1.13.0")

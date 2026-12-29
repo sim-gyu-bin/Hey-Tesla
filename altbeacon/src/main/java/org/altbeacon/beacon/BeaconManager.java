@@ -153,6 +153,11 @@ public class BeaconManager {
     private Notification mForegroundServiceNotification = null;
     private int mForegroundServiceNotificationId = -1;
 
+    // When this variable is non-null it means that foreground service scanning has been enabled
+    // using the indicated source for the foreground service notification
+    @Nullable
+    private Settings.ForegroundServiceScanStrategy.NotificationSource mForegroundServiceScanningNotificationSource = null;
+
     private Handler mServiceSyncHandler = new Handler(Looper.getMainLooper());
     private boolean mServiceSyncScheduled = false;
 
@@ -603,14 +608,14 @@ public class BeaconManager {
                     LogManager.i(TAG, "Using BeaconService to scan. Binding to service");
                     Intent intent = new Intent(consumer.getApplicationContext(), BeaconService.class);
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                            this.getForegroundServiceNotification() != null) {
+                            this.isForegroundServiceScanningEnabled()) {
                         if (isAnyConsumerBound() && !mScheduledScanJobsEnabledByFallback) {
                             LogManager.i(TAG, "Not starting foreground beacon scanning" +
                                     " service.  A consumer is already bound, so it should be started");
                         }
                         else {
                             verifyLocationPermissionGrantedForForegroundService();
-                            LogManager.i(TAG, "Attempting to starting foreground beacon scanning service.");
+                            LogManager.i(TAG, "Attempting to start foreground beacon scanning service.");
                             try {
                                 mContext.startForegroundService(intent);
                                 if (mScheduledScanJobsEnabledByFallback) {
@@ -622,13 +627,19 @@ public class BeaconManager {
                                     LogManager.i(TAG, "successfully started foreground beacon scanning service.");
                                 }
                             }
-                            catch (ServiceStartNotAllowedException e) {
-                                // This happens on Android 12+ if you try to start a service from the background without a
-                                // qualifying event
-                                LogManager.w(TAG, "Foreground service blocked by ServiceStartNotAllowedException.  Falling back to job scheduler");
-                                mScheduledScanJobsEnabledByFallback = true;
-                                syncSettingsToService();
-                                return;
+                            catch (IllegalStateException e) {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                                        && e instanceof ServiceStartNotAllowedException) {
+                                    // This happens on Android 12+ if you try to start a service from the background without a
+                                    // qualifying event
+                                    LogManager.w(TAG, "Foreground service blocked by ServiceStartNotAllowedException.  Falling back to job scheduler");
+                                    mScheduledScanJobsEnabledByFallback = true;
+                                    syncSettingsToService();
+                                    return;
+                                } else {
+                                    LogManager.w(TAG, "Unexpected IllegalStateException starting foreground service");
+                                    throw e;
+                                }
                             }
                         }
 
@@ -1974,42 +1985,30 @@ public class BeaconManager {
         return sManifestCheckingDisabled;
     }
 
-
     /**
-     * Configures the library to use a foreground service for bacon scanning.  This allows nearly
-     * constant scanning on most Android versions to get around background limits, and displays an
-     * icon to the user to indicate that the app is doing something in the background, even on
-     * Android 8+.  This will disable the user of the JobScheduler on Android 8 to do scans.  Note
-     * that this method does not by itself enable constant scanning.  The scan intervals will work
-     * as normal and must be configurd to specific values depending on how often you wish to scan.
-     *
-     * @see #setForegroundScanPeriod(long)
-     * @see #setForegroundBetweenScanPeriod(long)
-     *
-     * This method requires a notification to display a message to the user about why the app is
-     * scanning in the background.  The notification must include an icon that will be displayed
-     * in the top bar whenever the scanning service is running.
-     *
-     * If the BeaconService is configured to run in a different process, this call will have no
-     * effect.
+     * @deprecated  use Settings.ForegroundServiceScanStrategy instead
      *
      * @param notification - the notification that will be displayed when beacon scanning is active,
-     *                       along with the icon that shows up in the status bar.
-     *
+     *                       along with the icon that shows up in the status bar, or null
+     * @param notificationId - the numeric identifier for the notification that will be displayed
      * @throws IllegalStateException if called after consumers are already bound to the scanning
-     * service
+     *                               service
      */
     public void enableForegroundServiceScanning(Notification notification, int notificationId)
             throws IllegalStateException {
-        LogManager.d(TAG, "API enableForegroundServiceScanning "+notification);
+        this.enableForegroundServiceScanning(Settings.ForegroundServiceScanStrategy.NotificationSource.NEW, notification, notificationId);
+    }
 
+    /**
+     * @hide internal use
+     */
+    public void enableForegroundServiceScanning(Settings.ForegroundServiceScanStrategy.NotificationSource notificationSource, @Nullable Notification notification, int notificationId) {
+        LogManager.d(TAG, "API enableForegroundServiceScanning "+notification);
         if (isAnyConsumerBound()) {
             throw new IllegalStateException("May not be called after consumers are already bound.");
         }
-        if (notification == null) {
-            throw new NullPointerException("Notification cannot be null");
-        }
         setEnableScheduledScanJobs(false);
+        mForegroundServiceScanningNotificationSource = notificationSource;
         mForegroundServiceNotification = notification;
         mForegroundServiceNotificationId = notificationId;
     }
@@ -2050,6 +2049,8 @@ public class BeaconManager {
     }
 
     /**
+     * @deprecated use Settings.ScanStrategy with a different strategy to disable
+     *
      * Disables a foreground scanning service, if previously configured.
      *
      * @see #enableForegroundServiceScanning
@@ -2065,8 +2066,25 @@ public class BeaconManager {
         if (isAnyConsumerBound()) {
             throw new IllegalStateException("May not be called after consumers are already bound");
         }
+        mForegroundServiceScanningNotificationSource = null;
         mForegroundServiceNotification = null;
         setScheduledScanJobsEnabledDefault();
+    }
+
+    /**
+     * @see #enableForegroundServiceScanning
+     * @return Whether beacon scanning runs in a foreground service, with or without a notification
+     * of its own
+     */
+    public boolean isForegroundServiceScanningEnabled() {
+        return mForegroundServiceScanningNotificationSource != null;
+    }
+
+    /**
+     * @hide internal use only
+     */
+    public Settings.ForegroundServiceScanStrategy.NotificationSource getForegroundServiceScanningNotificationSource() {
+        return mForegroundServiceScanningNotificationSource;
     }
 
     /**

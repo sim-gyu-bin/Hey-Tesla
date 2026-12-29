@@ -8,12 +8,14 @@ import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.os.Looper
 
+internal enum class BleScanAvailability { RUNNING, RENEWING, STOPPED }
+
 /** AltBeacon만 scan을 등록한다. 앱은 RAM 대상·정책 전달·세대 게이트만 소유한다. */
 internal class BleSupplementalScanner(
     context: android.content.Context,
     private val runtime: DiagnosticRuntime,
     private val onMatch: (ScanResult, Boolean) -> Unit,
-    private val onRunning: (Boolean) -> Unit,
+    private val onAvailability: (BleScanAvailability) -> Unit,
     private val onFailure: (String, Int) -> Unit,
     foregroundNotification: android.app.Notification? = null,
     private val transport: BleScanTransport = AndroidBleScanTransport(context, runtime, foregroundNotification),
@@ -112,7 +114,12 @@ internal class BleSupplementalScanner(
                 if (!owns(identity, delivery) || started) return@dispatch
                 started = true
                 evidence(BleEventEvidence(BleEvidenceKind.SCAN_STARTED, scanRunning = true))
-                if (owns(identity, delivery)) onRunning(true)
+                if (owns(identity, delivery)) onAvailability(BleScanAvailability.RUNNING)
+            } },
+            onRenewing = { dispatch {
+                if (!owns(identity, delivery) || !started) return@dispatch
+                started = false
+                onAvailability(BleScanAvailability.RENEWING)
             } },
             onResult = { result -> dispatch { consumeResult(identity, delivery, selected, result) } },
             onResults = { results -> dispatch { consume(identity, delivery, selected, results) } },
@@ -172,7 +179,7 @@ internal class BleSupplementalScanner(
                     try { transport.release(); released = true } catch (_: Exception) { success = false }
                 }
                 if (!success) cleanupFailed = true else session = null
-                onRunning(false)
+                onAvailability(BleScanAvailability.STOPPED)
                 if (old != null || !success) evidence(BleEventEvidence(BleEvidenceKind.SCAN_STOPPED,
                     gate = if (success) null else BleEvidenceGate.UNAVAILABLE, accepted = success, scanRunning = false))
                 // 정리 콜백의 동기 stop도 서비스 해제 결과를 확인한 뒤 완료한다.
@@ -248,11 +255,13 @@ internal class BleSupplementalScanner(
 
 internal class BleScanSession(
     private val onStarted: () -> Unit,
+    private val onRenewing: () -> Unit,
     private val onResult: (ScanResult) -> Unit,
     private val onResults: (List<ScanResult>) -> Unit,
     private val onFailure: (String, Int) -> Unit,
 ) {
     fun started() = onStarted()
+    fun renewing() = onRenewing()
     fun result(result: ScanResult) = onResult(result)
     fun results(results: List<ScanResult>) = onResults(results)
     fun failure(code: Int, reason: String = "BLE_SCAN_CALLBACK_FAILED") = onFailure(reason, code)

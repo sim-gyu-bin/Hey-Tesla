@@ -8,5 +8,5 @@ public final class BuildConfig {
   public static final String LIBRARY_PACKAGE_NAME = "org.altbeacon.beacon";
   public static final String BUILD_TYPE = "release";
   // Field from default config.
-  public static final String VERSION_NAME = "2.21.2";
+  public static final String VERSION_NAME = "2.22.0";
 }

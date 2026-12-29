@@ -12,6 +12,8 @@ import java.util.List;
 public interface RawScanCallback {
     void onScanResult(ScanResult result);
     void onScanStarted();
+    /** 주기 갱신 공백의 시작. 명시적 stop 완료가 아니며 재등록 반환은 onScanStarted로 전달한다. */
+    void onScanRenewing();
     void onBatchScanResults(List<ScanResult> results);
     void onScanFailed(int errorCode);
     void onScanStopped(boolean success);

@@ -149,7 +149,7 @@ adb -d shell am start -n com.heytesla.app/.MainActivity
 
 AltBeacon은 BLE 감시용 **connectedDevice FGS**만 소유하며 `ObservationService`는 bound-only다. 제품 오디오는 별도 **ProductMicrophoneService microphone FGS**가 정확한 활성 음성 lease 아래 실행한다. location FGS·좌표 수집은 제품에 없다.
 
-AltBeacon 스캔 기간은 기본 foreground 1,100ms·background 30,000ms를 유지하고, 두 모드의 betweenScanPeriod를 명시적으로 0ms로 설정한다. 이전 기본 background 5분 대기는 제거했다. 기본 무선 모드와 콜백 주기는 별개이며 OS/OEM 지연·무선 duty cycle까지 없어진다는 보장은 아니다. `longScanForcingEnabled` 기본값은 유지한다. stock `NonBeaconLeScanCallback`은 원 수신 timestamp와 정확한 이름 필터 주입을 제공하지 않으므로 고정 소스의 좁은 어댑터를 사용한다. 가짜 BeaconParser·주소 고정·서비스 UUID 광고 포함을 가정하지 않는다. 상세 변경 범위는 [아키텍처](wiki/Native-Architecture.md)를 따른다.
+AltBeacon 2.22.0은 차량 이름으로 필터링한 `LOW_POWER` 스캔을 사용한다. 전경 1,100ms·배경 30,000ms 주기 사이의 설정상 대기는 모두 0ms다. 일부 기기의 5분 제한에 대비해 다음 주기가 연속 4분을 넘기기 전에 스캔을 재등록한다. 재등록은 새 접근이 아니며, 공식 폰키에 4초 양보한 뒤 새로 받은 연결 가능 광고와 스캔 정지 확인이 있어야 연결한다. OS·제조사에 따른 지연이나 재등록 중 수신 공백까지 없어진다는 보장은 없다. 원 수신 시각과 정확한 이름 필터를 전달하는 로컬 변경은 [아키텍처](wiki/Native-Architecture.md#v27-altbeacon-배포-소스-전환)를 따른다.
 
 기존 `events.jsonl`은 보존하고 `events-v2.jsonl`과 `events-v2.1.jsonl`~`events-v2.3.jsonl`만 순환한다. 파일당 512KiB·합계 2MiB, 큐 512개이며 쓰기 실패는 표시하되 감지를 중단하지 않는다. VIN·광고명/hash·MAC·키·RX 원문은 기록하지 않는다. `ScanResult.timestampNanos`와 전달 시각·역순/중복/이전 세대 거절·스캐너 중단을 분리한다. 이전 PendingIntent receiver는 고아 등록 정리 전용이다.
 

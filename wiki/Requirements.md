@@ -104,7 +104,7 @@
 
 - 별도 BLE 진단은 저장 VIN의 시작 스냅샷으로 공식 광고명을 계산하고 AltBeacon의 native exact-name 필터로 감시한다. 이름/hash·MAC은 RAM에서만 처리하고 상태·로그·앱 Intent·영속 설정에 남기지 않는다. `ScanResult.timestampNanos`와 전달 시각을 구분하며 최신 일치 표본만 소비한다.
 - `VEHICLE_NAME_DETECTION`은 감지 전용이며 GATT·TX·마이크·BT 보조·재시도를 사용하지 않는다. 별도 명시적 **접근 인증·상태 조회** 모드는 기존 앱 키로 BODY·DRIVE 읽기를 허용한다. 과거 감지 전용 ON 복원은 감지만 재개했으며 이전 후보·조회·명령·자동 음성 동의를 복원하지 않았다. 현재 홈의 `VEHICLE_SERVICE_UWB` 및 저장 ON 복원은 아래 별도 계약을 따른다.
-- 광고 일치는 차량 인증·거리·현재 P·제어 허가가 아니다. foreground 스캔 기간 1,100ms·background 30,000ms와 기본 무선 모드를 유지하고 두 모드의 betweenScanPeriod를 0ms로 설정한다. 앱 설정상의 5분 대기는 제거하지만 차량 미광고·OS/OEM 제한은 남는다. 실차 감지율·전력 비용·UWB 호환성은 별도 검증한다.
+- 광고 일치는 차량 인증·거리·현재 P·제어 허가가 아니다. foreground 스캔 기간 1,100ms·background 30,000ms와 `LOW_POWER`를 유지하고 두 모드의 betweenScanPeriod를 0ms로 설정한다. 앱 설정상의 5분 대기는 제거하지만 차량 미광고·OS/OEM 제한은 남는다. 실차 감지율·전력 비용·UWB 호환성은 별도 검증한다.
 
 ### 접근 기반 인증·읽기 조회 — 별도 모드
 
@@ -234,7 +234,7 @@
 - **역사 구분:** v27 도입 당시 보조 스캔에서는 AltBeacon `BeaconService`가 location FGS·스캐너·알림 하나를, bound-only `ObservationService`가 CDM·후보 정책·기존 GATT 정리를 소유했다. 이후 v55~v65의 실제 BLE FGS는 connectedDevice였고 location FGS/백그라운드 위치 권한을 사용하지 않았다. v66은 실제 BeaconService의 connectedDevice 기본 감시에 선택 좌표 lease의 location type ACK를 추가한다. 따라서 과거 “BeaconService location 소유”를 v55~v65의 실제 유형이나 현재 센서 상시 수집으로 읽지 않는다. 마이크/STT·다른 진단의 상호 배제와 HOME·잠금 유지 경계는 각 경로 계약을 따른다.
 - 기준 방식은 실제 CDM BLE 출현당 한 회차이며 종료 후 실제 이탈을 기다린다. 개선 방식은 선택한 CDM·외부 BT·필터 스캔 증거를 하나의 후보로 병합하고 후보와 GATT 회차 순번을 구분한다. BT 보조를 꺼도 비교 증거만 기록하며 GATT를 유발하지 않는다. 자체 GATT 중/close 후의 BT 연결 신호는 억제하고 BT 연결 해제는 기존 증거 철회에만 사용한다.
 - 등록 주소 비교 프리셋과 감지만·스캔·BT 보조·백그라운드 연결·제한 재시도는 시작 전 RAM에서 선택하며 실행 중 고정한다. 감지만 모드는 GATT·회차 wake lock을 발급하지 않는다. 등록 주소 비교의 `autoConnect=true`는 별도 옵션이며 두 비교 프리셋 기본은 false다. 직접 GATT 키/상태 읽기는 v40부터 아래 연결 정책을 적용한다.
-- 필터 스캔은 AltBeacon 2.21.2의 `ForegroundServiceScanStrategy`와 기본 스캔 기간·무선 모드, foreground/background 대기 0ms를 사용한다. 앱의 40초/120초 Handler 스케줄·5초 배치 경로는 제거한다. GATT 전 native stop 확인·콜백 세대 봉인을 유지한다. 실제 수신 시각으로 오래된/역순/중복 표본을 거절하며 창 종료만으로 유효 표본을 먼저 폐기하지 않는다.
+- 필터 스캔은 AltBeacon 2.22.0의 `ForegroundServiceScanStrategy`와 `LOW_POWER`를 사용한다. 5분 제한에 대비한 주기 재등록은 새 접근이나 GATT 전 정지 확인이 아니다. 실제 수신 시각으로 오래된/역순/중복 표본을 거절하고, 명시적 native stop 확인·콜백 세대 봉인을 유지한다.
 - stock 비비콘 콜백에는 timestamp/필터 주입 계약이 없으므로 배포 소스의 좁은 raw ScanResult/정확한 OS 필터 어댑터를 사용한다. 가짜 beacon parser·주소 고정 가정·무광고 watchdog·상시 wake lock은 추가하지 않는다. FGS fallback/미실행은 감지 지연·제한으로 표시한다. 후보 만료 시험값은 실제 감지율 검증값이 아니다.
 - 등록 주소 비교 모드의 재시도는 선택된 실패에만 후보당 최대2회·정리 포함 총40초, 이전 close 후2초·잔여12초 이상을 요구한다. 접근 인증 모드는 v39부터60초 이탈 대기 없이 일시 GATT 실패를 close·예약 반환 확인→3.5초→완료 이후 실제 수신한 새 광고에서 제한 복구한다. 후보당 최대2회·기존40초 예산은 유지하고 성공·보안/프로토콜 오류·정리 불명·중지는 자동 반복하지 않는다. 인증 모드의 광고 유효/부재 기준은10초이며 GATT/정리 시간은 부재로 세지 않고 정리 후10초 재관측 유예를 둔다. 비인증 후보 TTL과 초기133 내부 제한 재접속은 별개다. 중복 출현·자기 유발 BT·늦은 콜백으로 새 후보/회차를 무한 발급하지 않는다.
 - 직접 GATT 읽기는 지원 OS(minSdk36)에서 autoConnect=true로 생성한다. 접근 인증의 전송 전 초기133에만2초 후 같은 handle의 connect()를1회 호출하며, 기존 close 후1초/새 handle 재접속 경로는 제거한다. 대기 중 성공/중복/이전 generation을 구분하고 SDK 거절·기한/권한/BT/OFF 상실은 종료한다. 최종 close와 예약 반환/보존, 광고10초·전체40초 기한을 유지하며 SDK 접수 Boolean을 연결·인증 성공으로 표시하지 않는다.

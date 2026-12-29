@@ -6,4 +6,5 @@ This product includes software developed at
 Radius Networks (http://www.radiusnetworks.com/).
 Young Consulting (http://davidgyoungtech.com).
 
-Hey Tesla 지역 수정: Maven 2.21.2 소스의 exact OS filter / raw 단조 timestamp 및 scan 등록·정리 공개 hook.
+Hey Tesla 지역 수정: Android Beacon Library 2.22.0 (Apache-2.0).
+정확한 OS 필터·LOW_POWER, raw 단조 timestamp, 스캔 등록·재시작·정지 확인, connectedDevice FGS·알림 출처 비교.

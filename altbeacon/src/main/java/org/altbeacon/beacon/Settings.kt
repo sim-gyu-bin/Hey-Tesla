@@ -23,7 +23,8 @@ data class AppliedSettings (
     val distanceModelUpdateUrl: String = Settings.Defaults.distanceModelUpdateUrl,
     val distanceCalculatorFactory: DistanceCalculatorFactory = Settings.Defaults.distanceCalculatorFactory,
     val scanStrategy: Settings.ScanStrategy = Settings.Defaults.scanStrategy.clone(),
-    val longScanForcingEnabled: Boolean = Settings.Defaults.longScanForcingEnabled
+    val longScanForcingEnabled: Boolean = Settings.Defaults.longScanForcingEnabled,
+    val android17BatchScanMode: Settings.Android17BatchScanMode = Settings.Defaults.android17BatchScanMode
 
     ) {
     companion object {
@@ -34,18 +35,21 @@ data class AppliedSettings (
             return AppliedSettings(scanPeriods = delta.scanPeriods ?: settings.scanPeriods, debug = delta.debug ?: settings.debug, regionStatePersistenceEnabled = delta.regionStatePersistenceEnabled ?: settings.regionStatePersistenceEnabled, useTrackingCache = delta.useTrackingCache ?: settings.useTrackingCache, hardwareEqualityEnforced = delta.hardwareEqualityEnforced ?: settings.hardwareEqualityEnforced,
                 regionExitPeriodMillis = delta.regionExitPeriodMillis ?: settings.regionExitPeriodMillis, maxTrackingAgeMillis = delta.maxTrackingAgeMillis ?: settings.maxTrackingAgeMillis, manifestCheckingDisabled = delta.manifestCheckingDisabled ?: settings.manifestCheckingDisabled,
                 beaconSimulator = delta.beaconSimulator ?: settings.beaconSimulator, rssiFilterImplClass = delta.rssiFilterClass ?: settings.rssiFilterImplClass, scanStrategy = delta.scanStrategy?.clone() ?: settings.scanStrategy, longScanForcingEnabled = delta.longScanForcingEnabled ?: settings.longScanForcingEnabled, distanceModelUpdateUrl = delta.distanceModelUpdateUrl ?: settings.distanceModelUpdateUrl,
-                distanceCalculatorFactory = delta.distanceCalculatorFactory ?: settings.distanceCalculatorFactory)
+                distanceCalculatorFactory = delta.distanceCalculatorFactory ?: settings.distanceCalculatorFactory,
+                android17BatchScanMode = delta.android17BatchScanMode ?: settings.android17BatchScanMode)
         }
         fun withDefaultValues(): AppliedSettings {
             return AppliedSettings(scanPeriods = Settings.Defaults.scanPeriods, debug = Settings.Defaults.debug, regionStatePersistenceEnabled = Settings.Defaults.regionStatePeristenceEnabled, useTrackingCache = Settings.Defaults.useTrackingCache, hardwareEqualityEnforced = Settings.Defaults.hardwareEqualityEnforced,
                 regionExitPeriodMillis = Settings.Defaults.regionExitPeriodMillis, maxTrackingAgeMillis = Settings.Defaults.maxTrackingAgeMillis, manifestCheckingDisabled = Settings.Defaults.manifestCheckingDisabled,
                 beaconSimulator = Settings.Defaults.beaconSimulator, rssiFilterImplClass = Settings.Defaults.rssiFilterImplClass, scanStrategy = Settings.Defaults.scanStrategy.clone(), longScanForcingEnabled = Settings.Defaults.longScanForcingEnabled, distanceModelUpdateUrl = Settings.Defaults.distanceModelUpdateUrl,
-                distanceCalculatorFactory = Settings.Defaults.distanceCalculatorFactory)
+                distanceCalculatorFactory = Settings.Defaults.distanceCalculatorFactory,
+                android17BatchScanMode = Settings.Defaults.android17BatchScanMode)
         }
         fun fromSettings(other: AppliedSettings) : AppliedSettings {
             return AppliedSettings(scanPeriods = other.scanPeriods, debug = other.debug, regionStatePersistenceEnabled = other.regionStatePersistenceEnabled, useTrackingCache = other.useTrackingCache, hardwareEqualityEnforced = other.hardwareEqualityEnforced,
                 regionExitPeriodMillis = other.regionExitPeriodMillis, maxTrackingAgeMillis = other.maxTrackingAgeMillis, manifestCheckingDisabled = other.manifestCheckingDisabled,
-                beaconSimulator = other.beaconSimulator, rssiFilterImplClass = other.rssiFilterImplClass, scanStrategy = other.scanStrategy.clone(), longScanForcingEnabled = other.longScanForcingEnabled, distanceModelUpdateUrl = other.distanceModelUpdateUrl, distanceCalculatorFactory = other.distanceCalculatorFactory)
+                beaconSimulator = other.beaconSimulator, rssiFilterImplClass = other.rssiFilterImplClass, scanStrategy = other.scanStrategy.clone(), longScanForcingEnabled = other.longScanForcingEnabled, distanceModelUpdateUrl = other.distanceModelUpdateUrl, distanceCalculatorFactory = other.distanceCalculatorFactory,
+                android17BatchScanMode = other.android17BatchScanMode)
         }
     }
 }
@@ -98,7 +102,13 @@ data class Settings(
     val distanceModelUpdateUrl: String? = null,
     val distanceCalculatorFactory: DistanceCalculatorFactory? = null,
     val scanStrategy: ScanStrategy? = null,
-    val longScanForcingEnabled: Boolean? = null
+    val longScanForcingEnabled: Boolean? = null,
+    /**
+     * Whether the foreground service scans with a low power batch scan while the app is not on
+     * screen on Android 17 and later, see [Android17BatchScanMode].
+     * Default is AUTO
+     */
+    val android17BatchScanMode: Android17BatchScanMode? = null
     ) {
     companion object {
         fun fromSettings(other: Settings) : Settings {
@@ -115,19 +125,21 @@ data class Settings(
                  scanStrategy = other.scanStrategy?.clone(),
                  longScanForcingEnabled = other.longScanForcingEnabled,
                  distanceModelUpdateUrl = other.distanceModelUpdateUrl,
-                 distanceCalculatorFactory = other.distanceCalculatorFactory)
+                 distanceCalculatorFactory = other.distanceCalculatorFactory,
+                 android17BatchScanMode = other.android17BatchScanMode)
         }
         fun fromBuilder(builder: Builder) : Settings {
             return Settings(scanPeriods = builder._scanPeriods,
                 debug = builder._debug, regionStatePersistenceEnabled = builder._regionStatePeristenceEnabled, useTrackingCache = builder._useTrackingCache, hardwareEqualityEnforced = builder._hardwareEqualityEnforced, regionExitPeriodMillis = builder._regionExitPeriodMillis,
                 maxTrackingAgeMillis = builder._maxTrackingAgeMillis, manifestCheckingDisabled = builder._manifestCheckingDisabled, beaconSimulator = builder._beaconSimulator, rssiFilterClass = builder._rssiFilterClass, scanStrategy = builder._scanStrategy?.clone(), longScanForcingEnabled = builder._longScanForcingEnabled, distanceModelUpdateUrl = builder._distanceModelUpdateUrl,
-                distanceCalculatorFactory = builder._distanceCalculatorFactory)
+                distanceCalculatorFactory = builder._distanceCalculatorFactory, android17BatchScanMode = builder._android17BatchScanMode)
         }
     }
     object Defaults {
         const val debug = false
         val scanStrategy: ScanStrategy
         const val longScanForcingEnabled = false
+        val android17BatchScanMode = Android17BatchScanMode.AUTO
         val scanPeriods = ScanPeriods()
         const val regionExitPeriodMillis = 30000
         const val useTrackingCache = true
@@ -165,6 +177,7 @@ data class Settings(
         internal var _distanceCalculatorFactory: DistanceCalculatorFactory? = null
         internal var _scanStrategy: ScanStrategy? = null
         internal var _longScanForcingEnabled: Boolean? = null
+        internal var _android17BatchScanMode: Android17BatchScanMode? = null
         fun setDebug(debug: Boolean): Builder {
             this._debug = debug
             return this
@@ -197,6 +210,10 @@ data class Settings(
             this._rssiFilterClass = rssiFilterClass
             return this
         }
+        fun setAndroid17BatchScanMode(android17BatchScanMode: Android17BatchScanMode): Builder {
+            this._android17BatchScanMode = android17BatchScanMode
+            return this
+        }
         fun build(): Settings {
             return fromBuilder(this)
         }
@@ -209,6 +226,23 @@ data class Settings(
         val backgroundScanPeriodMillis: Long  = 30000,
         val backgroundBetweenScanPeriodMillis: Long  = 300000
     )
+
+    /**
+     * Some Android 17 phones give each app 6 minutes of scanning an hour while it is not on
+     * screen.  A low power batch scan makes that last the hour.  It takes effect the next time the
+     * scan starts.
+     */
+    enum class Android17BatchScanMode {
+        /**
+         * Only on phones with Google's Bluetooth module (com.google.android.bluetooth), such as
+         * Pixels, which have that limit.  Samsung phones with Android 17 don't.
+         */
+        AUTO,
+        /** On every phone with Android 17 or later */
+        ON,
+        /** Never */
+        OFF
+    }
     interface ScanStrategy: Comparable<ScanStrategy> {
         fun clone(): ScanStrategy
 
@@ -286,16 +320,72 @@ data class Settings(
             }
         }
     }
-    class ForegroundServiceScanStrategy(val notification: Notification, val notificationId: Int): ScanStrategy {
+    /**
+     * Configures the library to use a foreground service for bacon scanning.  This allows nearly
+     * constant scanning on most Android versions to get around background limits, and displays an
+     * icon to the user to indicate that the app is doing something in the background, even on
+     * Android 8+.  This will disable the user of the JobScheduler on Android 8 to do scans.  Note
+     * that this strategy does not by itself enable constant scanning.  The scan intervals will work
+     * as normal and must be configured to specific values depending on how often you wish to scan.
+     *
+     * @see #setForegroundScanPeriod(long)
+     * @see #setForegroundBetweenScanPeriod(long)
+     *
+     * The notification displays a message to the user about why the app is scanning in the
+     * background.  It must include an icon that will be displayed in the top bar whenever the
+     * scanning service is running.  Without a notification, the scanning service shares the
+     * notification the app already shows with notificationId, for example the one of its own
+     * foreground service, or else shows a fallback notification with the app's name and icon.
+     * Android shows a foreground service's notification shortly after the service starts, so to
+     * share the notification of a service that starts at the same time, pass that notification.
+     *
+     * If the BeaconService is configured to run in a different process, this call will have no
+     * effect.
+     *
+     */
+    class ForegroundServiceScanStrategy(
+        val notificationSource: NotificationSource,
+        val notification: Notification? = null,
+        val notificationId: Int): ScanStrategy {
+        @Deprecated("use ForegroundServiceScanStrategy(NotificationSource.NEW, Notification, Int)")
+        constructor(notification: Notification, notificationId: Int) :
+                this(NotificationSource.NEW, notification, notificationId)
+        constructor(notificationSource: NotificationSource, notificationId: Int) :
+                this(notificationSource, null, notificationId)
+        enum class NotificationSource {
+            /**
+             * Uses the notification with the provided id that is already displayed by another
+             * application-created foreground service. Caution: the library will throw an
+             * IllegalStateException if a notification with the provided if is not actively
+             * displayed at the time the library scanning service startsForegroundServiceStrategy
+             */
+            EXISTING_NOTIFICATION_OR_EXCEPTION,
+            /**
+             * Uses the notification with the id provided to the ForegroundServiceScanStrategy that
+             * is already displayed by another application-created foreground service, if possible.
+             * If a notification with the provided id is not actively displayed at the time the
+             * library scanning service starts, the library creates and a displays a simple
+             * fallback notification. This fallback notification will have the app name as the title
+             */
+            EXISTING_NOTIFICATION_OR_FALLBACK,
+            /** Uses the notification and id provided to the ForegroundServiceScanStrategy whose
+             *  instance has already been constructed but not yet displayed by the system.  The
+             *  library will display the notification when the scanning service is started.  If
+             *  null is passed as the notification, the library will create and display a simple
+             *  notification with the app name as the title.
+             */
+            NEW
+        }
         var androidLScanningDisabled = true
         override fun clone(): ForegroundServiceScanStrategy {
-           return ForegroundServiceScanStrategy(notification, notificationId)
+           return ForegroundServiceScanStrategy(notificationSource, notification, notificationId)
         }
         override fun equals(other: Any?): Boolean {
             val otherForegroundServiceScanStrategy =  other as? ForegroundServiceScanStrategy
             if (otherForegroundServiceScanStrategy != null) {
                 return (this.notificationId == otherForegroundServiceScanStrategy.notificationId &&
-                        this.androidLScanningDisabled == otherForegroundServiceScanStrategy.androidLScanningDisabled)
+                        this.androidLScanningDisabled == otherForegroundServiceScanStrategy.androidLScanningDisabled &&
+                        this.notificationSource == otherForegroundServiceScanStrategy.notificationSource)
             }
             return false
         }
@@ -306,21 +396,11 @@ data class Settings(
         override fun configure(beaconManager: BeaconManager) {
             beaconManager.setEnableScheduledScanJobs(false)
             beaconManager.setIntentScanningStrategyEnabled(false)
-            beaconManager.enableForegroundServiceScanning(notification, notificationId)
+            beaconManager.enableForegroundServiceScanning(notificationSource, notification, notificationId)
         }
 
-        override fun compareTo(other: ScanStrategy): Int {
-            return if (other is ForegroundServiceScanStrategy) {
-                if (this.notificationId == other.notificationId &&
-                    this.androidLScanningDisabled == other.androidLScanningDisabled) {
-                    0
-                } else {
-                    -1
-                }
-            } else {
-                -1
-            }
-        }
+        // Hey Tesla: notificationSource 변경도 전략 변경으로 처리한다.
+        override fun compareTo(other: ScanStrategy): Int = if (this == other) 0 else -1
     }
     class IntentScanStrategy: ScanStrategy {
         override fun clone(): IntentScanStrategy {

@@ -3,10 +3,19 @@ package com.heytesla.app.vehicle.detection
 import com.heytesla.app.vehicle.ble.BleProbeState
 import com.heytesla.app.vehicle.ble.BleProbeStatus
 
+import org.altbeacon.beacon.Settings.ForegroundServiceScanStrategy
+import org.altbeacon.beacon.Settings.ForegroundServiceScanStrategy.NotificationSource
 import org.junit.Assert.*
 import org.junit.Test
 
 class BleFieldTrialPolicyTest {
+    @Test fun changingNotificationSourceRequiresReconfiguringTheForegroundService() {
+        val own = ForegroundServiceScanStrategy(NotificationSource.NEW, 102)
+        val shared = ForegroundServiceScanStrategy(NotificationSource.EXISTING_NOTIFICATION_OR_EXCEPTION, 102)
+        assertEquals(0, own.compareTo(own.clone()))
+        assertNotEquals(0, own.compareTo(shared))
+        assertNotEquals(0, shared.compareTo(own))
+    }
     @Test fun yieldRequiresNewRadioSampleNotATimerOrDelayedDelivery() {
         var time = 1_000L
         val p = BleFieldTrialPolicy({ time })
@@ -123,6 +132,46 @@ class BleFieldTrialPolicyTest {
         p.finished(first, BleProbeState(status = BleProbeStatus.COMPLETE, localClosed = true), true)
         assertEquals(2L, p.currentAttempt)
         assertEquals(2L, p.candidateCount)
+    }
+
+    @Test fun renewalGapCannotRearmAnApproachAtTheDepartureBoundary() {
+        var time = 1_000L
+        val p = BleFieldTrialPolicy({ time })
+        p.scanAvailabilityChanged(true)
+        p.signal(BleEvidenceSignal.FILTERED_SCAN, time)
+        time += 4_000
+        val attempt = checkNotNull(p.signal(BleEvidenceSignal.FILTERED_SCAN, time).startAttempt)
+        p.finished(attempt, BleProbeState(status = BleProbeStatus.COMPLETE, localClosed = true), true)
+        time += 9_800
+        p.scanAvailabilityChanged(false, renewing = true)
+        time += 500
+        p.tick()
+        assertNull(p.nextWakeAt)
+        p.scanAvailabilityChanged(true)
+        assertEquals(time + 200, p.nextWakeAt)
+        assertNull(p.signal(BleEvidenceSignal.FILTERED_SCAN, time).startAttempt)
+        time += 4_000
+        assertNull(p.signal(BleEvidenceSignal.FILTERED_SCAN, time).startAttempt)
+        assertTrue(p.waitingForDeparture)
+        assertEquals(1L, p.candidateCount)
+    }
+
+    @Test fun renewalPreservesYieldButCannotExtendFreshnessOrSurviveAnExplicitStop() {
+        for (scenario in listOf("short", "expired", "stop")) {
+            var time = 1_000L
+            val p = BleFieldTrialPolicy({ time })
+            p.scanAvailabilityChanged(true)
+            p.signal(BleEvidenceSignal.FILTERED_SCAN, time)
+            time += 3_800
+            p.scanAvailabilityChanged(false, renewing = true)
+            if (scenario == "stop") p.scanAvailabilityChanged(false)
+            time += if (scenario == "expired") 7_000 else 500
+            assertNull(p.signal(BleEvidenceSignal.FILTERED_SCAN, time).startAttempt)
+            p.scanAvailabilityChanged(true)
+            assertNull(p.signal(BleEvidenceSignal.FILTERED_SCAN, time - 1).startAttempt)
+            assertEquals(if (scenario == "short") 1L else null,
+                p.signal(BleEvidenceSignal.FILTERED_SCAN, time).startAttempt)
+        }
     }
 
     @Test fun serviceConnectionOnlyObservedScanTimeCountsTowardDeparture() {

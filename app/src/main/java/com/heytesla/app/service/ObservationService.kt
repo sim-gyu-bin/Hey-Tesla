@@ -8,6 +8,7 @@ import com.heytesla.app.vehicle.detection.BleEventEvidence
 import com.heytesla.app.vehicle.detection.BleEvidenceKind
 import com.heytesla.app.vehicle.detection.BleEvidenceSignal
 import com.heytesla.app.vehicle.detection.BleFieldTrialPolicy
+import com.heytesla.app.vehicle.detection.BleScanAvailability
 import com.heytesla.app.vehicle.detection.BleSupplementalScanner
 import com.heytesla.app.vehicle.connection.TeslaServiceConnectionRequest
 import com.heytesla.app.vehicle.connection.TeslaConnectionState
@@ -381,10 +382,11 @@ class ObservationService : Service() {
                     } else schedulePolicy()
                 }
             },
-            onRunning = { running ->
+            onAvailability = { availability ->
                 if (fieldPolicy === policy && requestId == token && runtime.ownsBleField(this, token)) {
+                    val running = availability == BleScanAvailability.RUNNING
                     candidateScanRunning = running
-                    policy.scanAvailabilityChanged(running)
+                    policy.scanAvailabilityChanged(running, renewing = availability == BleScanAvailability.RENEWING)
                     runtime.update { it.copy(bleFieldScanRunning = running) }
                     syncFieldState(forceDiagnostics = true)
                     schedulePolicy()

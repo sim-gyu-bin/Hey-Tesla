@@ -27,6 +27,8 @@ package org.altbeacon.beacon.service;
 import android.app.AlarmManager;
 import android.app.InvalidForegroundServiceTypeException;
 import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.ComponentName;
@@ -34,6 +36,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageItemInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
 import android.os.Binder;
 import android.os.Build;
 import android.os.Handler;
@@ -41,7 +44,9 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.Message;
 import android.os.Messenger;
+import android.service.notification.StatusBarNotification;
 import androidx.annotation.MainThread;
+import androidx.annotation.RequiresApi;
 import androidx.annotation.RestrictTo;
 import androidx.annotation.RestrictTo.Scope;
 
@@ -50,7 +55,9 @@ import org.altbeacon.beacon.BeaconLocalBroadcastProcessor;
 import org.altbeacon.beacon.BeaconManager;
 import org.altbeacon.beacon.BeaconParser;
 import org.altbeacon.beacon.BuildConfig;
+import org.altbeacon.beacon.R;
 import org.altbeacon.beacon.Region;
+import org.altbeacon.beacon.Settings;
 import org.altbeacon.beacon.logging.LogManager;
 import org.altbeacon.beacon.service.scanner.CycledLeScanCallback;
 import org.altbeacon.beacon.startup.StartupBroadcastReceiver;
@@ -72,6 +79,7 @@ import static android.app.PendingIntent.getBroadcast;
 
 public class BeaconService extends Service {
     public static final String TAG = "BeaconService";
+    private static final String FOREGROUND_SERVICE_CHANNEL_ID = "org.altbeacon.beacon.service.BeaconService";
     private final Handler handler = new Handler();
     private BluetoothCrashResolver bluetoothCrashResolver;
     private ScanHelper mScanHelper;
@@ -120,7 +128,6 @@ public class BeaconService extends Service {
     public static final int MSG_STOP_MONITORING = 5;
     public static final int MSG_SET_SCAN_PERIODS = 6;
     public static final int MSG_SYNC_SETTINGS = 7;
-
 
     static class IncomingHandler extends Handler {
         private final WeakReference<BeaconService> mService;
@@ -214,6 +221,7 @@ public class BeaconService extends Service {
 
         BeaconManager beaconManager = BeaconManager.getInstanceForApplication(getApplicationContext());
         beaconManager.setScannerInSameProcess(true);
+        LogManager.i(TAG, "Starting beacon service with logging for foreground service changes");
         if (beaconManager.isMainProcess()) {
             LogManager.i(TAG, "beaconService version %s is starting up on the main process", BuildConfig.VERSION_NAME);
             // if we are on the main process, we use local broadcast notifications to deliver results.
@@ -273,13 +281,29 @@ public class BeaconService extends Service {
                 .getForegroundServiceNotification();
         int notificationId = beaconManager
                 .getForegroundServiceNotificationId();
-        if (notification != null &&
+        Settings.ForegroundServiceScanStrategy.NotificationSource notificationSource =
+                beaconManager.getForegroundServiceScanningNotificationSource();
+        if (notificationSource != null &&
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN) {
+            if (notification == null ||
+                    notificationSource == Settings.ForegroundServiceScanStrategy.NotificationSource.
+                            EXISTING_NOTIFICATION_OR_FALLBACK ||
+                    notificationSource == Settings.ForegroundServiceScanStrategy.NotificationSource.
+                            EXISTING_NOTIFICATION_OR_EXCEPTION) {
+                LogManager.i(TAG, "Attempting to start foreground service with " +
+                        "pre-existing notification id "+notificationId);
+                notification = getForegroundServiceNotificationWithoutOwn(notificationId,
+                        notificationSource);
+            }
+            else {
+                LogManager.i(TAG, "Attempting to start foreground service with " +
+                        "new notification and notification id "+notificationId);
+            }
             try {
-                LogManager.d(TAG, "Upgrading service to foreground service with notificationId" + notificationId);
+                LogManager.d(TAG, "Upgrading service to foreground service with notificationId " + notificationId);
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    // BLE 감지에는 connectedDevice foreground 유형만 사용한다.
-                    this.startForeground(notificationId, notification, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+                    // Hey Tesla: BLE 감지는 Manifest와 동일한 connectedDevice 유형만 사용한다.
+                    this.startForeground(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
                 }
                 else {
                     this.startForeground(notificationId, notification);
@@ -291,6 +315,57 @@ public class BeaconService extends Service {
                 LogManager.w(TAG, "Call to service startForeground() threw a SecurityException.  The Foreground Service for beacon scanning may have started anyway, but this behavior might change in  different conditions or a future Android version.");
             }
         }
+    }
+
+    /*
+     * The notification of the foreground service when the app gave it none: the one the app already
+     * shows with the same id, so that both share it, or else a plain one with the app's name and icon.
+     */
+    @RequiresApi(Build.VERSION_CODES.JELLY_BEAN)
+    @SuppressWarnings("deprecation")
+    private Notification getForegroundServiceNotificationWithoutOwn(int notificationId, Settings.ForegroundServiceScanStrategy.NotificationSource notificationSource) {
+        NotificationManager notificationManager =
+                (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            for (StatusBarNotification shown : notificationManager.getActiveNotifications()) {
+                if (shown.getId() == notificationId) {
+                    LogManager.i(TAG, "Successfully found active notification with id "+
+                            notificationId);
+                    return shown.getNotification();
+                }
+            }
+        }
+        LogManager.i(TAG, "Settings.ForegroundServiceScanStrategy.NotificationSource is "+
+                notificationSource);
+        if (notificationSource == Settings.ForegroundServiceScanStrategy.NotificationSource.EXISTING_NOTIFICATION_OR_EXCEPTION) {
+            throw new IllegalStateException("Fatal Error: The expected foreground service " +
+                    "notification with id "+notificationId+" is not active.  To prevent a crash " +
+                    "do not use ForegroundServiceScanStrategy with " +
+                    "NotificationSource.ANOTHER_SERVICE_OR_EXCEPTION");
+        }
+        LogManager.w(TAG, "The expected foreground service notification with id "+
+                notificationId+" is not currently active.  Showing a fallback notification since " +
+                "NotificationSource."+notificationSource+" has been configured.");
+
+        Notification.Builder builder;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (notificationManager.getNotificationChannel(FOREGROUND_SERVICE_CHANNEL_ID) == null) {
+                notificationManager.createNotificationChannel(new NotificationChannel(
+                        FOREGROUND_SERVICE_CHANNEL_ID,
+                        getString(R.string.altbeacon_foreground_service_channel_name),
+                        NotificationManager.IMPORTANCE_LOW));
+            }
+            builder = new Notification.Builder(this, FOREGROUND_SERVICE_CHANNEL_ID);
+        }
+        else {
+            builder = new Notification.Builder(this);
+        }
+        int icon = getApplicationInfo().icon;
+        return builder
+                .setSmallIcon(icon != 0 ? icon : android.R.drawable.stat_sys_data_bluetooth)
+                .setContentTitle(getPackageManager().getApplicationLabel(getApplicationInfo()))
+                .setOngoing(true)
+                .build();
     }
 
     private String getManifestMetadataValue(String key) {

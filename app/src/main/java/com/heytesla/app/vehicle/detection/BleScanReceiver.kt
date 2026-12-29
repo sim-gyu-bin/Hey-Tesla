@@ -121,12 +121,16 @@ internal class AndroidBleScanTransport(
         val foreground = notification ?: Notification.Builder(context, ObservationService.CHANNEL)
             .setSmallIcon(R.drawable.ic_vehicle_notification).setContentTitle("등록 차량 BLE 감지")
             .setContentText("관찰 전용 · 차량 권한 아님").setOngoing(true).build()
-        // 스캔 기간·무선 모드는 기본값을 유지하고 화면 전환과 무관하게 대기 공백만 제거한다.
+        // 2.22.0의 4분 경계 갱신은 명시적으로 켜야 한다. raw 스캔은 배치 없이 LOW_POWER다.
         manager.adjustSettings(Settings(regionStatePersistenceEnabled = false,
+            longScanForcingEnabled = true,
+            android17BatchScanMode = Settings.Android17BatchScanMode.OFF,
             scanPeriods = Settings.ScanPeriods(
                 foregroundBetweenScanPeriodMillis = 0,
                 backgroundBetweenScanPeriodMillis = 0),
-            scanStrategy = Settings.ForegroundServiceScanStrategy(foreground, ObservationService.ALTBEACON_NOTIFICATION_ID)))
+            scanStrategy = Settings.ForegroundServiceScanStrategy(
+                Settings.ForegroundServiceScanStrategy.NotificationSource.NEW,
+                foreground, ObservationService.ALTBEACON_NOTIFICATION_ID)))
     }
 
     override fun blockedReason(): String? = when {
@@ -149,6 +153,9 @@ internal class AndroidBleScanTransport(
                 session.result(result)
             }
             override fun onBatchScanResults(results: List<ScanResult>) = session.results(results)
+            override fun onScanRenewing() = dispatch {
+                if (active === session && stopCompletion == null) session.renewing()
+            }
             override fun onScanStarted() = dispatch {
                 if (active !== session || stopCompletion != null) return@dispatch
                 clearStartTimeout()

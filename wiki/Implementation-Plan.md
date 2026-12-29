@@ -63,9 +63,9 @@
 
 ### v27 AltBeacon FGS 전환
 
-- v25/v26 예약·PendingIntent 계약을 AltBeacon 2.21.2 기본 기간과 `ForegroundServiceScanStrategy`로 대체했다. stock API의 이름 필터/timestamp 제약은 고정 배포 소스의 좁은 raw-scan 어댑터로 해결한다. 가짜 parser·대규모 새 감지 프레임워크는 도입하지 않는다.
-- foreground 1,100/0ms·background 30,000/0ms로 설정한다. 스캔 기간·무선 모드·longScanForcing은 기본값이며 사용자 후속 요청으로 background 5분 대기만 제거했다. OS/OEM 지연·실제 무선 duty cycle·배터리 비용은 별도 검증한다.
-- BeaconService는 location FGS/스캔/알림, 보조 모드 ObservationService는 bound CDM/기존 정책/GATT를 담당한다. 정확한 위치 동의를 직접 요청하며 사용자/OS 중지·FGS fallback을 정상 감지로 숨기지 않는다.
+- v25/v26 예약·PendingIntent 계약 대신 AltBeacon 2.22.0의 `ForegroundServiceScanStrategy`를 사용한다. 고정 배포 소스의 raw-scan 어댑터로 정확한 이름 필터와 원 수신 시각을 유지한다.
+- 전경 1,100/0ms·배경 30,000/0ms, `LOW_POWER` 비배치로 동작한다. 앱의 5분 대기 제거와 별개로 OS의 장기 스캔 제한에 대비해 `longScanForcingEnabled`를 켠다. OS/OEM 지연·실제 무선 duty cycle·배터리 비용은 별도 검증한다.
+- `BeaconService`는 `connectedDevice` FGS·스캔·알림을, `ObservationService`는 CDM·후보 정책·GATT를 담당한다. BLE에 필요한 위치 권한과 위치 FGS를 구분하고 사용자/OS 중지·FGS fallback을 정상 감지로 숨기지 않는다.
 - 새 로그만 제한 순환하고 로그 실패 종료를 분리한다. 광고명 감지 ON/OFF만 영속화해 복원하며 이전 후보·명령·키 작업은 재생하지 않는다. 실제 검증과 미실행 항목은 [v27 기기 기록](Device-Validation.md)에 둔다.
 
 ### v28 접근 인증·읽기 통합

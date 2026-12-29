@@ -2,9 +2,9 @@ plugins {
     id("com.android.library")
 }
 
-// Maven Central 2.21.2 sources.jar + 동일 AAR Manifest 원본, raw scan hook만 지역 패치.
+// Maven Central sources.jar + 동일 AAR Manifest·리소스, raw scan·connectedDevice 지역 패치.
 group = "org.altbeacon"
-version = "2.21.2"
+version = "2.22.0"
 
 android {
     namespace = "org.altbeacon.beacon"

@@ -85,6 +85,24 @@ class BleNameDetectionDeviceTest {
     }
 
 
+    @Test fun renewalIsNotAPauseAckAndLateStartCannotRearmPendingPause() = onMain {
+        val h = Harness()
+        h.start(firstName)
+        val delivery = requireNotNull(h.transport.active)
+        delivery.renewing()
+        assertFalse(h.scanner.running)
+        h.transport.deferStop = true
+        var paused = false
+        h.scanner.pause { paused = true }
+        delivery.started()
+        delivery.renewing()
+        assertFalse(paused)
+        assertFalse(h.scanner.running)
+        h.transport.finishStop(true)
+        assertTrue(paused)
+        h.scanner.stop()
+    }
+
     @Test fun nonConnectableSingleAndBatchCannotStartOrFinishYield() = onMain {
         val h = Harness()
         try {
@@ -361,6 +379,7 @@ class BleNameDetectionDeviceTest {
             override fun onScanResult(result: ScanResult) = Unit
             override fun onBatchScanResults(results: List<ScanResult>) = Unit
             override fun onScanStarted() = Unit
+            override fun onScanRenewing() = Unit
             override fun onScanFailed(errorCode: Int) = Unit
             override fun onScanStopped(success: Boolean) = Unit
         }
@@ -370,7 +389,7 @@ class BleNameDetectionDeviceTest {
         val failures = mutableListOf<Int>()
         val scanner = BleSupplementalScanner(context, runtime,
             onMatch = { _, _ -> fail("다른 소유자의 광고를 소비하면 안 된다") },
-            onRunning = { assertFalse(it) },
+            onAvailability = { assertEquals(BleScanAvailability.STOPPED, it) },
             onFailure = { _, code -> failures += code })
         try {
             scanner.start(firstName)
@@ -442,7 +461,11 @@ class BleNameDetectionDeviceTest {
                 samples += Sample(received, result.rssi, first, result.device, result)
                 decisions += policy.signal(BleEvidenceSignal.FILTERED_SCAN, received)
             },
-            onRunning = { runningChanges += it; policy.scanAvailabilityChanged(it) },
+            onAvailability = {
+                val running = it == BleScanAvailability.RUNNING
+                runningChanges += running
+                policy.scanAvailabilityChanged(running, renewing = it == BleScanAvailability.RENEWING)
+            },
             onFailure = { reason, code -> failures += reason to code },
             transport = transport,
             scanPermission = { permission },
