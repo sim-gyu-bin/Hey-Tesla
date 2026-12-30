@@ -3,6 +3,7 @@ package com.heytesla.app.speech.product
 import android.content.Context
 import android.media.AudioManager
 import android.os.Looper
+import java.util.concurrent.atomic.AtomicReference
 import com.heytesla.app.speech.KoreanSpeechFailure
 import com.heytesla.app.speech.KoreanSpeechStreamResult
 import com.heytesla.app.speech.SpeechCommandParser
@@ -19,6 +20,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal class ProductVoiceKeySource(val status: OpenAiKeyStatus, val read: () -> OpenAiKey?)
+
+internal suspend fun awaitAudioReady(
+    previous: String?, allowed: () -> Boolean, mode: () -> Int?,
+    wait: suspend (Long) -> Unit = { delay(it) },
+): Boolean {
+    if (previous == ProductVoiceSession.SILENCED && allowed()) wait(1_000)
+    while (allowed()) {
+        if (mode() == AudioManager.MODE_NORMAL) return true
+        wait(500)
+    }
+    return false
+}
 
 /**
  * 한 활성 제품 lease만의 RAM 음성 경로. PCM 저장소와 전역 모델 cache를 사용하지 않는다.
@@ -45,6 +58,12 @@ internal class ProductVoiceController(
     private var state = ProductVoiceState()
     private var terminalStage = ProductVoiceStage.STOPPED
     private var activeTurn: ProductTranscription? = null
+    private var turnStop: AtomicReference<String?>? = null
+
+    private fun interrupt(reason: String) {
+        turnStop?.compareAndSet(null, reason)
+        activeTurn?.abort()
+    }
 
     fun start() {
         mainThread()
@@ -57,7 +76,7 @@ internal class ProductVoiceController(
     fun stop(reason: String) {
         mainThread()
         session.stop(reason)
-        activeTurn?.abort()
+        interrupt(reason)
         if (!finished) publish(ProductVoiceState(ProductVoiceStage.STOPPING, session.stopReason.get()))
     }
 
@@ -76,14 +95,16 @@ internal class ProductVoiceController(
                     if (checkAllowed() != null) break
                     recognitionStartedAt?.let { startedAt ->
                         val at = now()
-                        if (at < startedAt || at - startedAt >= FrunkVoicePolicy.COMMAND_MS) {
-                            session.stop("FRUNK_VOICE_EXPIRED")
+                        if (at < startedAt) session.stop("CLOCK_REVERSED")
+                        else if (at - startedAt >= FrunkVoicePolicy.COMMAND_MS) {
+                            interrupt(ProductVoiceSession.EXPIRED)
+                            recognitionStartedAt = null
                         }
                     }
                     delay(READINESS_POLL_MS)
                 }
                 if (session.stopReason.get() != null && !finished) {
-                    activeTurn?.abort()
+                    interrupt(requireNotNull(session.stopReason.get()))
                     try {
                         publish(ProductVoiceState(ProductVoiceStage.STOPPING, session.stopReason.get()))
                     } catch (_: Exception) {
@@ -117,9 +138,11 @@ internal class ProductVoiceController(
             }
             val prepared = requireNotNull(owner)
             var retry = false
+            var pause: String? = null
             while (session.stopReason.get() == null) {
+                publish(ProductVoiceState(ProductVoiceStage.PREPARING, pause))
+                if (!awaitAudioReady(pause, { checkAllowed() == null }, { audioManager?.mode })) break
                 publish(ProductVoiceState(ProductVoiceStage.PREPARING))
-                if (checkAllowed() != null) break
                 val started = now()
                 val localFailure = withContext(Dispatchers.Default) {
                     prepared.beforeCapture(voiceKey.status, { ProductTranscription.online(app) }) {
@@ -141,8 +164,11 @@ internal class ProductVoiceController(
                 }
                 if (checkAllowed() != null || !session.beginCapture()) break
                 val utterance = ProductUtteranceBuffer(prepared)
+                val interruption = AtomicReference<String?>()
+                turnStop = interruption
                 val turn = ProductTranscription(phrases, voiceKey.read,
-                    { ProductTranscription.online(app) }, now, { session.stopReason.get() != null },
+                    { ProductTranscription.online(app) }, now,
+                    { session.stopReason.get() != null || interruption.get() != null },
                     onEarlyFailure = {
                         prepared.warmLocal(scope, { session.stopReason.get() != null }) { failure ->
                             // IO에서는 녹음 루프와 진동 대기가 공유하는 봉인만 건다. gate·정리는 Main에서 처리한다.
@@ -158,22 +184,29 @@ internal class ProductVoiceController(
                 var truncated = false
                 var rejectedGuard: ProductVoiceGuardReason? = null
                 try {
-                    val captured = ProductMicCapture.capture(app, audioManager, utterance, now, session.stopReason,
+                    val captured = ProductMicCapture.capture(app, audioManager, utterance, now, interruption,
                         onAudio = turn::append,
                         beforeStart = {
                             withContext(Dispatchers.Main.immediate) {
                                 checkAllowed() == null && turn.beforeStart(scope) {
-                                    haptics.beforeRecording(retry, allowed = { checkAllowed() == null })
+                                    haptics.beforeRecording(retry, allowed = {
+                                        checkAllowed() == null && interruption.get() == null
+                                    })
                                 }
                             }
                         }) {
                         withContext(Dispatchers.Main.immediate) {
-                            if (checkAllowed() == null) publish(ProductVoiceState(ProductVoiceStage.LISTENING))
+                            if (checkAllowed() == null && interruption.get() == null)
+                                publish(ProductVoiceState(ProductVoiceStage.LISTENING))
                         }
                     }
                     captureMs = elapsed(captureStarted)
                     peakRms = captured.peakRms
                     session.captureFinished(captured.microphoneReleased, captured.cleanupConfirmed)
+                    if (session.retryInterrupted(captured.failure, checkAllowed())) {
+                        retry = true
+                        continue
+                    }
                     truncated = utterance.status == ProductUtteranceBuffer.Status.TRUNCATED &&
                         captured.failure == ProductVoiceSession.TRUNCATED
                     if (truncated) {
@@ -199,15 +232,20 @@ internal class ProductVoiceController(
                     if (checkAllowed() != null) break
                     val startedAt = requireNotNull(utterance.startedAt)
                     val recognitionAt = now()
-                    if (recognitionAt < startedAt || recognitionAt - startedAt >= FrunkVoicePolicy.COMMAND_MS) {
-                        session.stop("FRUNK_VOICE_EXPIRED")
+                    if (recognitionAt < startedAt) {
+                        session.stop("CLOCK_REVERSED")
                         break
+                    }
+                    if (recognitionAt - startedAt >= FrunkVoicePolicy.COMMAND_MS) {
+                        interrupt(ProductVoiceSession.EXPIRED)
+                        if (!session.retryExpired(checkAllowed())) break
+                        retry = true
+                        continue
                     }
                     publish(ProductVoiceState(ProductVoiceStage.RECOGNIZING))
                     if (checkAllowed() != null) break
                     recognitionStartedAt = startedAt
-                    // 로컬 stream을 열기 전, 마이크 정리가 확인된 CAPTURED에서만 전체 Live를 검토한다.
-                    val review = withContext(Dispatchers.Default) { turn.review(utterance, prepared) }
+                    val review = withContext(Dispatchers.Default) { turn.review(utterance, prepared, prepared::decode) }
                     if (review == ProductTranscription.Review.Canceled) {
                         session.stop("FRUNK_VOICE_CANCELED")
                         break
@@ -216,7 +254,7 @@ internal class ProductVoiceController(
                         recognitionStartedAt = null
                         rejectedGuard = utterance.guardReason
                         turn.close()
-                        if (now() - startedAt !in 0 until FrunkVoicePolicy.COMMAND_MS) session.stop("FRUNK_VOICE_EXPIRED")
+                        if (now() - startedAt >= FrunkVoicePolicy.COMMAND_MS) interrupt(ProductVoiceSession.EXPIRED)
                         val blocked = checkAllowed()
                         if (session.retryGuardRejected(utterance.status, rejectedGuard, blocked)) {
                             publish(ProductVoiceState(ProductVoiceStage.PREPARING))
@@ -229,7 +267,7 @@ internal class ProductVoiceController(
                     }
                     if (checkAllowed() != null || !session.beginRecognition()) break
                     val decoded = when (review) {
-                        is ProductTranscription.Review.FullLive -> review.result
+                        is ProductTranscription.Review.FullAudio -> review.result
                         ProductTranscription.Review.Verified -> withContext(Dispatchers.Default) {
                             turn.decode(utterance, prepared, prepared::decode)
                         }
@@ -243,7 +281,9 @@ internal class ProductVoiceController(
                         (decoded.failure != null && decoded.failure != KoreanSpeechFailure.CANCELED)) {
                         terminalStage = ProductVoiceStage.FAILED
                     }
-                    decision = session.acceptRecognition(decoded, utterance.bytes, startedAt, now())
+                    val endedAt = now()
+                    if (endedAt - startedAt >= FrunkVoicePolicy.COMMAND_MS) interrupt(ProductVoiceSession.EXPIRED)
+                    decision = session.acceptRecognition(decoded, utterance.bytes, startedAt, endedAt, interruption.get())
                     if (decision != ProductVoiceSession.Decision.WAIT) break
                     retry = true
                 } catch (failure: Exception) {
@@ -257,10 +297,16 @@ internal class ProductVoiceController(
                 } finally {
                     withContext(NonCancellable) { turn.close() }
                     activeTurn = null
+                    turnStop = null
+                    val discarded = interruption.get()?.takeIf {
+                        ProductVoiceSession.isAudioPause(it) || it == ProductVoiceSession.EXPIRED
+                    }
+                    pause = discarded?.takeIf { ProductVoiceSession.isAudioPause(it) }
                     recognitionStartedAt = null
                     val decoded = result
                     val stillAllowed = checkAllowed() == null
                     val outcome = when {
+                        discarded != null -> "SEALED"
                         truncated -> "TRUNCATED"
                         rejectedGuard != null -> "FAILURE"
                         decision == ProductVoiceSession.Decision.ACCEPTED -> "ACCEPTED"
@@ -281,20 +327,21 @@ internal class ProductVoiceController(
                         recognizerCleanupConfirmed = session.recognizerCleanupConfirmed,
                         peakRms = peakRms,
                         guardReason = rejectedGuard, engine = turn.engine, fallback = turn.fallback,
-                        fullLiveGuard = utterance.guardReason.takeIf { turn.engine == VoiceEngine.OPENAI_LIVE })
+                        fullLiveGuard = utterance.guardReason.takeIf { turn.engine == VoiceEngine.OPENAI_LIVE },
+                        fullLocalGuard = utterance.guardReason.takeIf { turn.engine == VoiceEngine.ZIPFORMER })
                     utterance.clear()
                     if (decision == ProductVoiceSession.Decision.ACCEPTED) {
                         acceptedDiagnostic = observation
                         acceptedText = decoded?.text
                     } else {
                         val text = decoded?.text.takeIf {
-                            decision == ProductVoiceSession.Decision.WAIT && stillAllowed
+                            discarded == null && decision == ProductVoiceSession.Decision.WAIT && stillAllowed
                         }
                         val reason = when (outcome) {
                             "TRUNCATED" -> ProductVoiceSession.TRUNCATED
                             "EMPTY" -> "FRUNK_VOICE_EMPTY"
                             "GRAMMAR_NO_MATCH" -> "FRUNK_VOICE_GRAMMAR_NO_MATCH"
-                            else -> rejectedGuard?.code ?: session.stopReason.get()
+                            else -> discarded ?: rejectedGuard?.code ?: session.stopReason.get()
                         }
                         diagnostic(observation, text, reason)
                     }
@@ -397,7 +444,15 @@ internal class ProductVoiceController(
         } catch (_: Exception) {
             "PRODUCT_VOICE_READINESS_UNKNOWN"
         }
-        if (reason != null) session.stop(reason)
+        if (ProductVoiceSession.isAudioPause(reason) && session.stopReason.get() == null &&
+            state.stage != ProductVoiceStage.STOPPING && state.stage != ProductVoiceStage.COMMAND_READY) {
+            if (turnStop != null) interrupt(requireNotNull(reason))
+            return null
+        }
+        if (reason != null) {
+            session.stop(reason)
+            interrupt(reason)
+        }
         return reason
     }
 

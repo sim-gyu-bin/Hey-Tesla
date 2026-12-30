@@ -32,6 +32,9 @@ internal fun MessageFault.fleetReason() = "FLEET_FAULT_${name.removePrefix("MESS
 private val fleetFaultReasons = MessageFault.values().mapTo(mutableSetOf()) { it.fleetReason() }
 
 internal fun safeFleetReason(code: String?): String = when (code) {
+    "BLE_SCAN_PERMISSION_REQUIRED", "BLE_CONNECT_PERMISSION_REQUIRED", "BLE_ADAPTER_OFF",
+    "BLE_KEY_NOT_PAIRED", "BLE_SCAN_FAILED", "BLE_CONNECT_FAILED", "BLE_DISCOVERY_FAILED",
+    "BLE_MTU_FAILED", "BLE_SUBSCRIBE_FAILED", "BLE_SESSION_FAILED", "COMMAND_CANCELED",
     "FLEET_CONFIG_REQUIRED", "FLEET_LOGIN_REQUIRED", "FLEET_QUERY_FAILED",
     "OAUTH_DENIED", "OAUTH_STATE_MISSING", "OAUTH_STATE_EXPIRED", "OAUTH_STATE_MISMATCH",
     "DRIVE_STATE_UNAVAILABLE", "GEAR_NOT_PARK", "VEHICLE_MOVING", "FRUNK_ALREADY_OPEN",
@@ -82,6 +85,7 @@ class FleetVehicleSnapshot(
     val locked: Boolean?,
     onlineState: String?,
     val observedElapsedMs: Long,
+    val moving: Boolean = false,
 ) {
     val shiftState = when (val gear = shiftState?.trim()?.uppercase()) {
         null -> null
@@ -96,9 +100,12 @@ class FleetVehicleSnapshot(
 }
 
 /** 해당 요청에서 직접 관측한 상태만 연결한다. 조회 전 실패는 snapshot이 없다. */
-class FleetDiagnosticOutcome(reason: String?, val snapshot: FleetVehicleSnapshot? = null) {
+class FleetDiagnosticOutcome(reason: String?, val snapshot: FleetVehicleSnapshot? = null,
+    val route: FrunkRoute? = null, val elapsedMs: Long? = null) {
     val reason = reason?.let(::safeFleetReason)
 }
+
+enum class FrunkRoute { BLE_ONESHOT, FLEET_FALLBACK, FLEET }
 
 data class FleetState(
     val configStatus: FleetConfigStatus = FleetConfigStatus.CHECKING,
@@ -118,6 +125,8 @@ data class FleetState(
     val writeFailed: Boolean = false,
     val partnerRegistrationStatus: String? = null,
     val usage: FleetUsageSnapshot? = null,
+    val bleKeyPresent: Boolean? = null,
+    val lastRoute: FrunkRoute? = null,
 ) {
     internal fun beginApproach(explicitStart: Boolean = false) = copy(
         stage = FleetStage.IDLE,

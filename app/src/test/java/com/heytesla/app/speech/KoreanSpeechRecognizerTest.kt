@@ -392,7 +392,7 @@ class KoreanSpeechRecognizerTest {
             val silero = config.sileroVadModelConfig
             assertEquals(16_000, config.sampleRate)
             assertEquals(512, silero.windowSize)
-            assertEquals(if (id == 1) 0.30f else 0.50f, silero.threshold, 0f)
+            assertEquals(if (id == 1) 0.42f else 0.50f, silero.threshold, 0f)
             assertEquals(0.096f, silero.minSpeechDuration, 0f)
             assertEquals(if (id == 1) 0.640f else 0.224f, silero.minSilenceDuration, 0f)
             if (failLoad == id) throw UnsatisfiedLinkError()
@@ -609,8 +609,12 @@ class KoreanSpeechRecognizerTest {
             val result = turn.decode()
             assertNull(result.text)
             assertFalse("stream" in asr.events)
-            assertEquals(ProductVoiceSession.Decision.STOP,
+            assertEquals(if (failure == "expired") ProductVoiceSession.Decision.WAIT else ProductVoiceSession.Decision.STOP,
                 session.acceptRecognition(result, turn.buffer.bytes, 0, turn.elapsed))
+            if (failure == "expired") {
+                assertTrue(session.canCapture)
+                session.stop("DISABLED")
+            }
             session.recognizerClosed(owner.close())
             val completion = requireNotNull(session.complete(turn.elapsed))
             assertNull(completion.gate)

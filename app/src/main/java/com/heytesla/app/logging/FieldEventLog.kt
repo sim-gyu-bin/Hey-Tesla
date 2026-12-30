@@ -423,6 +423,7 @@ object FieldEvents {
         "LE_CONNECTED", "LE_DISCONNECTED", "PROXIMITY_ENTER", "PROXIMITY_LEAVE", "FLEET_ON", "FLEET_OFF",
         "FLEET_OAUTH_SIGNED_IN", "FLEET_OAUTH_FAILED", "FLEET_SIGNED_OUT",
         "PROXIMITY_NOTIFICATION_STOP",
+        "BLE_KEY_PRESENT", "BLE_KEY_ABSENT", "BLE_KEY_UNKNOWN",
         "PROXIMITY_FGS_START_DENIED", "PROXIMITY_FGS_DESTROYED",
         "PROXIMITY_DEPARTED", "PROXIMITY_COOLDOWN", "PROXIMITY_ACCESS_REQUIRED",
         "FLEET_CONFIG_REQUIRED", "FLEET_LOGIN_REQUIRED",
@@ -902,6 +903,8 @@ internal object FieldJson {
         } else if (record.event in ProductServiceLog.fleetOutcomeEvents && record.fleetOutcome != null) {
             val outcome = record.fleetOutcome
             append(",\"fleet\":{\"reason\":").append(outcome.reason?.let(::quote) ?: "null")
+            outcome.route?.let { append(",\"route\":").append(quote(it.name)) }
+            outcome.elapsedMs?.let { append(",\"elapsedMs\":").append(it.coerceAtLeast(0)) }
             outcome.snapshot?.let { snapshot ->
                 append(",\"onlineState\":").append(snapshot.onlineState?.let(::quote) ?: "null")
                 append(",\"driveStatePresent\":").append(snapshot.driveStatePresent)

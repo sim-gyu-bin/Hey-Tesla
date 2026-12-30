@@ -7,6 +7,7 @@ import com.heytesla.app.speech.product.ProductVoiceGuardReason
 internal object ProductServiceLog {
     val fleetOutcomeEvents = setOf(
         "FLEET_DIAGNOSTIC_QUERY_OK", "FLEET_DIAGNOSTIC_QUERY_FAILED",
+        "BLE_FALLBACK_TO_FLEET",
         "TESLA_FRUNK_BLOCKED", "TESLA_FRUNK_FAILED", "TESLA_FRUNK_RESULT_UNKNOWN",
         "TESLA_FRUNK_COMMAND_ACKNOWLEDGED",
     )

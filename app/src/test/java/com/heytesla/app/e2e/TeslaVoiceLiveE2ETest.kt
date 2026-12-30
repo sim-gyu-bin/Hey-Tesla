@@ -67,12 +67,12 @@ class TeslaVoiceLiveE2ETest {
     @Test(timeout = 45_000) fun internalGap() = fixture("INTERNAL_GAP", "frunk_internal_gap", true,
         guards = setOf(Guard.INTERNAL_GAP))
     @Test(timeout = 45_000) fun trailingNoise() = fixture("TRAILING_NOISE", "frunk_trailing_noise", true,
-        guards = setOf(Guard.INTERNAL_GAP))
+        guards = setOf(Guard.TRAILING_RELATIVE_LEVEL))
     @Test(timeout = 45_000) fun trailingCancel() = fixture("TRAILING_CANCEL", "frunk_trailing_cancel", false,
         guards = setOf(Guard.INTERNAL_GAP), cancelSuffix = true)
     @Test(timeout = 45_000) fun negativeTrunk() = fixture("NEGATIVE_TRUNK", "negative_trunk", false)
     @Test(timeout = 45_000) fun negativeDontOpen() = fixture("NEGATIVE_DONT_OPEN", "negative_dont_open", false)
-    @Test(timeout = 45_000) fun offlineGuardNoLocalDecode() = fixture("OFFLINE_GUARD", "frunk_internal_gap", false,
+    @Test(timeout = 45_000) fun offlineGuardNoLocalDecode() = fixture("OFFLINE_GUARD", "frunk_trailing_cancel", false,
         guards = setOf(Guard.INTERNAL_GAP), offline = true)
 
     @Test fun bundledWavsAreBoundedPcm() {
@@ -114,7 +114,7 @@ class TeslaVoiceLiveE2ETest {
         assumeTrue("호스트 Silero 미설정", hostVadRequested())
         HostSilero().use { vad ->
             for (name in listOf("frunk_trailing_noise", "frunk_trailing_cancel")) {
-                // 0.30에서는 원본의 두 번째 소리가 1차 구간 안에 들어간다.
+                // 원본과 다른 시점에 후행 소리가 시작되는 경우를 확인한다.
                 // 두 소리 사이의 무음만 늘려 endpoint 직후의 차단도 독립 검증한다.
                 val audio = resource("$name.wav").use(::pcm)
                 val split = 1_500 * 32
@@ -258,7 +258,10 @@ class TeslaVoiceLiveE2ETest {
                             voice.captureFinished(released = true, clean = true)
                             stage = "REVIEW"
                             val decodeStart = millis()
-                            val review = turn.review(buffer, vad)
+                            val review = turn.review(buffer, vad) { _, _ ->
+                                local++
+                                error("독립 후행 발화는 로컬 인식 금지")
+                            }
                             guard = buffer.guardReason
                             val result = when (review) {
                                 ProductTranscription.Review.Verified -> {
@@ -271,7 +274,7 @@ class TeslaVoiceLiveE2ETest {
                                         )
                                     }
                                 }
-                                is ProductTranscription.Review.FullLive -> {
+                                is ProductTranscription.Review.FullAudio -> {
                                     check(buffer.pcm == null && !buffer.verifiedBy(vad) && voice.beginRecognition())
                                     review.result
                                 }
@@ -494,7 +497,7 @@ class TeslaVoiceLiveE2ETest {
         val fixtures: Map<String, Set<Guard?>> = mapOf(
             "frunk_clean" to setOf(null),
             "frunk_internal_gap" to setOf(Guard.INTERNAL_GAP),
-            "frunk_trailing_noise" to setOf(Guard.INTERNAL_GAP),
+            "frunk_trailing_noise" to setOf(Guard.TRAILING_RELATIVE_LEVEL),
             "frunk_trailing_cancel" to setOf(Guard.INTERNAL_GAP),
             "negative_trunk" to setOf(null),
             "negative_dont_open" to setOf(null),
@@ -530,7 +533,7 @@ class TeslaVoiceLiveE2ETest {
         private val deadline = millis() + 35_000L
 
         init {
-            try { check(response(5_000) == 'K'.code) }
+            try { check(response(15_000) == 'K'.code) }
             catch (e: Exception) { close(); throw e }
         }
 

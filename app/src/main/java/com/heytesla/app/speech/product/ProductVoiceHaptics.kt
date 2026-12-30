@@ -9,7 +9,7 @@ import kotlinx.coroutines.delay
 /** Main 직렬 안내 전용. 신호의 전달 여부는 마이크·명령의 허용 조건이 아니다. */
 internal class ProductVoiceHaptics(private val enabled: () -> Boolean, private val driver: Driver) {
     enum class Signal(vararg val timings: Long) {
-        LISTENING_READY(0, 180, 90, 180), RETRY_LISTENING(0, 120, 80, 120),
+        LISTENING_READY(0, 180, 90, 180),
         FRUNK_ACK(0, 300), TERMINAL_FAILURE(0, 220, 100, 220);
 
         val amplitudes = IntArray(timings.size) { if (it % 2 == 0) 0 else 255 }
@@ -59,7 +59,8 @@ internal class ProductVoiceHaptics(private val enabled: () -> Boolean, private v
     suspend fun beforeRecording(retry: Boolean, allowed: () -> Boolean,
         wait: suspend (Long) -> Unit = { delay(it) }): Boolean {
         if (!allowed()) return false
-        val signal = if (retry) Signal.RETRY_LISTENING else Signal.LISTENING_READY
+        if (retry) return true
+        val signal = Signal.LISTENING_READY
         if (play(signal)) {
             var remaining = signal.timings.sum() + 100L
             while (remaining > 0) {

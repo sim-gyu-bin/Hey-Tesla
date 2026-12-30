@@ -99,7 +99,9 @@ internal object ProductMicCapture {
                 callbackMayBeRegistered = true
                 audio.registerAudioRecordingCallback(context.mainExecutor, observer)
                 safetyReason(context, audioManager)?.let { stopped.compareAndSet(null, it) }
-                if (stopped.get() == null && beforeStart() && stopped.get() == null) {
+                if (stopped.get() == null && beforeStart() &&
+                    safetyReason(context, audioManager)?.also { stopped.compareAndSet(null, it) } == null &&
+                    stopped.get() == null) {
                     audio.startRecording()
                     check(audio.recordingState == AudioRecord.RECORDSTATE_RECORDING)
                     if (audio.activeRecordingConfiguration?.isClientSilenced == true) {

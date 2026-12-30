@@ -42,6 +42,9 @@ internal object ProductVoiceDiagnosticJson {
             // 준비·최종 응답 타임아웃을 구별하고, 과거 TIMEOUT을 새 관측으로 만들지 않는다.
             if (diagnostic.engine == VoiceEngine.ZIPFORMER && diagnostic.fallback != null) {
                 append(",\"fallback\":").append(FieldJson.quote(diagnostic.fallback.name))
+                if (audioClean && diagnostic.fullLocalGuard != null) {
+                    append(",\"fullLocalGuard\":").append(FieldJson.quote(diagnostic.fullLocalGuard.code))
+                }
             }
             if (diagnostic.engine == VoiceEngine.OPENAI_LIVE && diagnostic.fullLiveGuard != null &&
                 audioClean && outcome != null && utterance != null && utterance > 0 && diagnostic.decodeMs != null) {

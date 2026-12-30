@@ -1,6 +1,8 @@
 package com.heytesla.app.fleet
 
-import com.heytesla.app.ui.diagnosticUsageLabel
+import com.heytesla.app.ui.remainingAmountLabel
+import com.heytesla.app.ui.remainingPercentLabel
+import com.heytesla.app.ui.usageBreakdownLabel
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneId
@@ -55,15 +57,47 @@ class FleetUsageMeterTest {
         repeat(9) { meter.record(FleetUsageKind.DATA) }
         val below = meter.record(FleetUsageKind.COMMAND)
         // 화면에는 같은 센트 값으로 반올림되더라도 제어 기준은 실제 추정액이다.
-        assertTrue(below.diagnosticUsageLabel().startsWith("\$8.50 / \$10.00"))
+        assertEquals("\$1.50", below.remainingAmountLabel())
+        assertFalse(below.proactiveWakePaused)
         assertTrue(meter.allowsProactiveWake())
         val atCap = meter.record(FleetUsageKind.COMMAND)
         assertEquals(8.50, atCap.estimatedUsd, 1e-9)
-        assertTrue(atCap.diagnosticUsageLabel().contains("조회 9 · 깨우기 424 · 명령 2"))
+        assertEquals(FleetUsageMeter.safetyThresholdFraction, atCap.remainingFraction, 1e-6f)
+        assertTrue(atCap.proactiveWakePaused)
+        assertTrue(atCap.usageBreakdownLabel().contains("조회 9 · 깨우기 424 · 명령 2"))
         assertFalse(meter.allowsProactiveWake())
         assertNull(meter.tryRecordProactiveWake())
         assertEquals(425, meter.record(FleetUsageKind.WAKE).wakeCount)
         assertTrue(meter.snapshot().proactiveWakePaused)
+    }
+
+    @Test fun remainingBudgetIsClampedBeforeFormatting() {
+        for ((spent, expected, displayed) in listOf(
+            Triple(0.0, 10.0, "10.00"),
+            Triple(0.025, 9.975, "9.98"),
+            Triple(8.50, 1.50, "1.50"),
+            Triple(12.0, 0.0, "0.00"),
+        )) {
+            val usage = FleetUsageSnapshot("2026-12", 0, 0, 0, spent, spent >= 8.50)
+            assertEquals(expected, usage.remainingUsd, 1e-9)
+            assertEquals("\$$displayed", usage.remainingAmountLabel())
+        }
+    }
+
+    @Test fun remainingGaugeDecreasesToZeroAndMarksProactiveWakeCutoff() {
+        assertEquals(0.15f, FleetUsageMeter.safetyThresholdFraction, 1e-6f)
+        for ((spent, fraction, percent) in listOf(
+            Triple(0.0, 1f, "100.0%"),
+            Triple(0.02, 0.998f, "99.8%"),
+            Triple(7.0, 0.30f, "30.0%"),
+            Triple(8.50, 0.15f, "15.0%"),
+            Triple(10.0, 0f, "0.0%"),
+            Triple(12.0, 0f, "0.0%"),
+        )) {
+            val usage = FleetUsageSnapshot("2026-12", 0, 0, 0, spent, spent >= 8.50)
+            assertEquals(fraction, usage.remainingFraction, 1e-6f)
+            assertEquals(percent, usage.remainingPercentLabel())
+        }
     }
 
     @Test fun onlyOneConcurrentWakeCanUseLastBudgetSlot() {

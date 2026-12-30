@@ -39,47 +39,28 @@ class ProductVoiceSessionTest {
         session.recognizerClosed(KoreanSpeechCleanup(streamClean, engineClean, 1))
     }
 
-    @Test fun twoTruncatedCapturesCanRestartButOrdinarySpeechDoesNotResetTheLeaseBudget() {
+    @Test fun repeatedNoiseTruncationAndExpiryNeverReuseOldPcmOrExhaustTheApproach() {
         val session = prepared()
-        repeat(3) { index ->
+        repeat(5) {
             assertTrue(session.beginCapture())
             session.captureFinished(true, true)
-            val retry = session.retryTruncated(ProductUtteranceBuffer.Status.TRUNCATED,
-                ProductVoiceSession.TRUNCATED, null)
-            assertEquals(index < 2, retry)
+            assertTrue(session.retryTruncated(ProductUtteranceBuffer.Status.TRUNCATED,
+                ProductVoiceSession.TRUNCATED, null))
             assertFalse(session.beginRecognition())
-            assertEquals(index < 2, session.canCapture)
-            if (index == 0) {
-                recognizing(session)
-                assertEquals(ProductVoiceSession.Decision.WAIT, command(session, text = ""))
-            }
-        }
-        closed(session)
-        val completion = requireNotNull(session.complete(3000))
-        assertTrue(completion.cleanupConfirmed)
-        assertEquals(ProductVoiceSession.TRUNCATED, completion.reason)
-        assertNull(completion.gate)
-    }
-
-    @Test fun guardRejectionOnlyRearmsTwiceAndNeverDecodesItsRejectedCapture() {
-        val session = prepared()
-        val reason = ProductVoiceGuardReason.INTERNAL_GAP
-        repeat(3) { index ->
             assertTrue(session.beginCapture())
             session.captureFinished(true, true)
-            assertEquals(index < 2, session.retryGuardRejected(ProductUtteranceBuffer.Status.REJECTED, reason, null))
-            assertFalse(session.beginRecognition())
-            assertEquals(index < 2, session.canCapture)
-            if (index == 0) {
-                recognizing(session)
-                assertEquals(ProductVoiceSession.Decision.WAIT, command(session, text = "다른 말"))
-            }
+            assertTrue(session.retryGuardRejected(ProductUtteranceBuffer.Status.REJECTED,
+                ProductVoiceGuardReason.INTERNAL_GAP, null))
+            assertTrue(session.beginCapture())
+            session.captureFinished(true, true)
+            assertTrue(session.retryExpired(null))
+            recognizing(session)
+            assertEquals(ProductVoiceSession.Decision.WAIT, command(session, text = "다른 말"))
         }
+        recognizing(session)
+        assertEquals(ProductVoiceSession.Decision.ACCEPTED, command(session))
         closed(session)
-        val completion = requireNotNull(session.complete(3_000))
-        assertTrue(completion.cleanupConfirmed)
-        assertEquals(reason.code, completion.reason)
-        assertNull(completion.gate)
+        assertNotNull(session.complete(3000)?.gate)
     }
 
     @Test fun guardRejectionCannotRearmAfterReadinessLossOrUnconfirmedMicrophoneRelease() {
@@ -300,9 +281,12 @@ class ProductVoiceSessionTest {
 
     @Test fun originalOnsetAndHandoffDeadlinesCannotBeRenewedByCloseOrDuplicateResults() {
         val expired = ready()
-        assertEquals(ProductVoiceSession.Decision.STOP, command(expired, onset = 50_000, now = 60_000))
+        assertEquals(ProductVoiceSession.Decision.WAIT, command(expired, onset = 50_000, now = 60_000))
+        assertFalse(expired.beginRecognition())
+        recognizing(expired)
+        assertEquals(ProductVoiceSession.Decision.ACCEPTED, command(expired, onset = 60_100, now = 62_000))
         closed(expired)
-        assertEquals("FRUNK_VOICE_EXPIRED", requireNotNull(expired.complete(60_001)).reason)
+        assertNotNull(expired.complete(62_001)?.gate)
         val accepted = ready()
         assertEquals(ProductVoiceSession.Decision.ACCEPTED, command(accepted))
         assertEquals(ProductVoiceSession.Decision.STOP, command(accepted, onset = 6_000, now = 6_001))

@@ -115,6 +115,10 @@ class ProximityCoordinator(
         if (signal.confidence == ProximityConfidence.SECONDARY && phoneKeyConnected) {
             return ProximityAction.None
         }
+        return endObservation(now)
+    }
+
+    fun endObservation(now: Long): ProximityAction {
         debounceToken++
         debounceDueAtMs = null
         pendingSource = null

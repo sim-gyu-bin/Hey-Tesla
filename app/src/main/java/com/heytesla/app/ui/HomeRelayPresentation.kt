@@ -52,8 +52,9 @@ internal fun homeRelayPresentation(
         else -> RelayNode.ACTIVE
     }
 
-    val fleetConfigured = state.fleet.configStatus == FleetConfigStatus.READY &&
-        state.fleet.authStatus == FleetAuthStatus.SIGNED_IN
+    val fleetConfigured = (state.fleet.configStatus == FleetConfigStatus.READY &&
+        state.fleet.authStatus == FleetAuthStatus.SIGNED_IN) ||
+        (state.bluetoothPermission && state.bluetoothScanPermission && state.fleet.bleKeyPresent == true)
     val fleetNode = when {
         !fleetConfigured || state.fleet.stage == FleetStage.FAILED ||
             state.fleet.stage == FleetStage.BLOCKED || state.fleet.stage == FleetStage.TIMEOUT_UNKNOWN ->

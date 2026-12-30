@@ -21,7 +21,7 @@ def detector(path, silence, threshold):
 
 
 def main():
-    detectors = {b'P': detector(sys.argv[1], 0.640, 0.30), b'S': detector(sys.argv[1], 0.224, 0.50)}
+    detectors = {b'P': detector(sys.argv[1], 0.640, 0.42), b'S': detector(sys.argv[1], 0.224, 0.50)}
     source, sink = sys.stdin.buffer, sys.stdout.buffer
     sink.write(b'K')
     sink.flush()

@@ -25,7 +25,6 @@ class ProductVoiceHapticsTest {
     @Test fun allPulsesRequestMaximumAmplitudeAndGapsStaySilent() {
         for ((signal, pattern) in mapOf(
             Signal.LISTENING_READY to longArrayOf(0, 180, 90, 180),
-            Signal.RETRY_LISTENING to longArrayOf(0, 120, 80, 120),
             Signal.FRUNK_ACK to longArrayOf(0, 300),
             Signal.TERMINAL_FAILURE to longArrayOf(0, 220, 100, 220),
         )) {
@@ -40,16 +39,16 @@ class ProductVoiceHapticsTest {
         val feedback = ProductVoiceHaptics({ true }, motor)
         for (retry in listOf(false, true)) {
             var elapsed = 0L
-            val expected = if (retry) Signal.RETRY_LISTENING else Signal.LISTENING_READY
+            val expected = Signal.LISTENING_READY
             val canStart = feedback.beforeRecording(retry, { true }) {
                 assertEquals(expected, motor.pulses.last())
                 elapsed += it
             }
             assertTrue(canStart)
-            assertEquals(if (retry) 420L else 550L, elapsed)
+            assertEquals(if (retry) 0L else 550L, elapsed)
         }
         feedback.finished(false)
-        assertEquals(listOf(Signal.LISTENING_READY, Signal.RETRY_LISTENING), motor.pulses)
+        assertEquals(listOf(Signal.LISTENING_READY), motor.pulses)
         feedback.acknowledged()
         assertEquals(Signal.FRUNK_ACK, motor.pulses.last())
         feedback.finished(true)
@@ -62,7 +61,7 @@ class ProductVoiceHapticsTest {
             val feedback = ProductVoiceHaptics({ true }, motor)
             var ready = true
             var elapsed = 0L
-            assertFalse(feedback.beforeRecording(true, { ready }) {
+            assertFalse(feedback.beforeRecording(false, { ready }) {
                 elapsed += it
                 ready = false
                 if (off) feedback.userOff()

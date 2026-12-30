@@ -7,6 +7,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProximityCoordinatorTest {
+    @Test fun carModeOrLostObservationStopsListeningAndInvalidatesPendingEntry() {
+        val coordinator = ProximityCoordinator()
+        coordinator.arm()
+        val signal = ProximitySignal(ProximitySignalSource.TESLA_NOTIFICATION, ProximitySignalKind.CONNECTED,
+            1000, ProximityConfidence.PRIMARY)
+        val first = coordinator.onSignal(signal, true) as ProximityAction.ScheduleDebounce
+        coordinator.endObservation(1200)
+        assertEquals(ProximityAction.None, coordinator.onDebounceElapsed(first.token, 2600))
+        val next = coordinator.onSignal(signal.copy(receivedElapsedMs = 40000), true) as ProximityAction.ScheduleDebounce
+        assertTrue(coordinator.onDebounceElapsed(next.token, 42000) is ProximityAction.Enter)
+        assertTrue(coordinator.endObservation(43000) is ProximityAction.Leave)
+        assertEquals(ProximityStage.COOLDOWN, coordinator.snapshot(true, 0).stage)
+    }
     @Test
     fun notificationParserDetectsKoreanAndEnglishPhoneKeyEventsAndIgnoresOtherAlerts() {
         assertEquals(

@@ -82,6 +82,7 @@ internal class SyntheticLiveSocket(
                 when (mode) {
                     "timeout", "manual" -> Unit
                     "final-socket-timeout" -> events.onFailure(this, java.net.SocketTimeoutException(), null)
+                    "final-drop" -> events.onFailure(this, IOException(), null)
                     "error" -> event("error")
                     "wrong-id" -> completed("previous")
                     else -> completed()
@@ -299,7 +300,7 @@ class ProductTranscriptionTest {
                 t.capture(this, flag)
                 val original = checkNotNull(t.buffer.pcm)
                 assertTrue(t.socket.audio.size() in 1 until 1600 * 48)
-                val review = t.review() as ProductTranscription.Review.FullLive
+                val review = t.review() as ProductTranscription.Review.FullAudio
                 assertEquals(reply, review.result.text)
                 assertEquals(flag, t.buffer.guardReason)
                 assertEquals(2112 * 32, review.result.consumedBytes)
@@ -314,7 +315,57 @@ class ProductTranscriptionTest {
         }
     }
 
-    @Test fun guardedFailuresNeverEnterLocalDecoderOrReuseEarlyPcm() = runBlocking {
+    @Test fun callAndSilencingResumeOnlyInNormalMode() = runBlocking {
+        val modes = listOf(2, 3, 0).iterator()
+        val waits = mutableListOf<Long>()
+        assertTrue(awaitAudioReady(ProductVoiceSession.SILENCED, { true }, { modes.next() }) { waits.add(it) })
+        assertEquals(listOf(1000L, 500L, 500L), waits)
+        var active = true
+        assertFalse(awaitAudioReady(null, { active }, { 2 }) { active = false })
+    }
+
+    @Test fun quietCompleteGuardUsesWholePcmOnceOnConnectionFailure() = runBlocking {
+        for (mode in listOf("socket-timeout", "offline", "no-key", "not-ready", "drop", "final-drop", "401")) {
+            for (flag in listOf(ProductVoiceGuardReason.INTERNAL_GAP, ProductVoiceGuardReason.TRAILING_RELATIVE_LEVEL,
+                ProductVoiceGuardReason.TRAILING_ABSOLUTE_LEVEL)) {
+                val t = SyntheticVoiceTurn(SyntheticLiveSocket(mode = mode))
+                t.capture(this, flag)
+                val original = checkNotNull(t.buffer.pcm)
+                var calls = 0
+                val result = t.route.review(t.buffer, t) { input, canceled ->
+                    calls++
+                    assertTrue(input.allowsBackup(t))
+                    assertFalse(canceled())
+                    assertEquals(2112 * 32, input.bytes)
+                    KoreanSpeechStreamResult(SpeechCommandPhrases.displaySentence, null, 1, 1, input.bytes, true, true, false)
+                }
+                val eligible = mode != "401" && flag != ProductVoiceGuardReason.TRAILING_ABSOLUTE_LEVEL
+                assertEquals(mode, if (eligible) 1 else 0, calls)
+                if (eligible) {
+                    assertEquals(VoiceEngine.ZIPFORMER, t.route.engine)
+                    assertEquals(SpeechCommandPhrases.displaySentence, (result as ProductTranscription.Review.FullAudio).result.text)
+                    if (mode == "socket-timeout") assertEquals(VoiceFallback.CONNECT_TIMEOUT, t.route.fallback)
+                } else assertEquals(ProductTranscription.Review.Rejected, result)
+                assertNull(t.buffer.pcm)
+                assertTrue(original.all { it == 0.toByte() })
+                t.route.close()
+            }
+        }
+    }
+
+    @Test fun failingBackupWipesAudioAndNeverReopensTheWindow() = runBlocking {
+        val t = SyntheticVoiceTurn(SyntheticLiveSocket(mode = "offline"))
+        t.capture(this, ProductVoiceGuardReason.INTERNAL_GAP)
+        val original = checkNotNull(t.buffer.pcm)
+        val failure = runCatching { t.route.review(t.buffer, t) { _, _ -> throw IOException() } }.exceptionOrNull()
+        assertTrue(failure is IOException)
+        assertFalse(t.buffer.allowsBackup(t))
+        assertNull(t.buffer.pcm)
+        assertTrue(original.all { it == 0.toByte() })
+        t.route.close()
+    }
+
+    @Test fun guardedFailuresWithoutBackupNeverReuseEarlyPcm() = runBlocking {
         for ((mode, reason) in mapOf("offline" to VoiceFallback.OFFLINE, "no-key" to VoiceFallback.NO_KEY,
             "401" to VoiceFallback.AUTH, "not-ready" to VoiceFallback.NOT_READY, "drop" to VoiceFallback.CONNECT_FAILED,
             "timeout" to VoiceFallback.FINAL_TIMEOUT, "wrong-id" to VoiceFallback.ERROR, "error" to VoiceFallback.ERROR)) {
@@ -354,7 +405,7 @@ class ProductTranscriptionTest {
             val turn = SyntheticVoiceTurn(SyntheticLiveSocket(reply))
             turn.capture(this, ProductVoiceGuardReason.INTERNAL_GAP)
             val pcm = fillTail(turn, level)
-            val review = turn.review() as ProductTranscription.Review.FullLive
+            val review = turn.review() as ProductTranscription.Review.FullAudio
             assertEquals(reply, review.result.text)
             assertEquals(2112 * 48, turn.socket.audio.size())
             assertEquals(1, turn.socket.commits)

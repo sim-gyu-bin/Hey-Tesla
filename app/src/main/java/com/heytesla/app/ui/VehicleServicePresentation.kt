@@ -101,10 +101,11 @@ internal fun vehicleServicePresentation(state: DiagnosticState): VehicleServiceP
     if (state.wakeWord.wakeWordPreferenceFailed) {
         return status(VehicleServiceStatus.BLOCKED, "호출어 설정 확인 필요 · 설정에서 다시 저장해 주세요")
     }
-    if (fleet.configStatus != FleetConfigStatus.READY) {
+    val bleAvailable = state.bluetoothPermission && state.bluetoothScanPermission && fleet.bleKeyPresent == true
+    if (!bleAvailable && fleet.configStatus != FleetConfigStatus.READY) {
         return status(VehicleServiceStatus.BLOCKED, "Fleet API 설정 필요 · 설정에서 OAuth 정보를 입력해 주세요")
     }
-    if (fleet.authStatus != FleetAuthStatus.SIGNED_IN) {
+    if (!bleAvailable && fleet.authStatus != FleetAuthStatus.SIGNED_IN) {
         return status(VehicleServiceStatus.BLOCKED, "Tesla 로그인 필요 · 설정에서 다시 로그인해 주세요")
     }
     if (fleet.stage == FleetStage.CHECKING_VEHICLE) {
@@ -174,8 +175,10 @@ internal fun vehicleServicePresentation(state: DiagnosticState): VehicleServiceP
             },
         )
         ProductVoiceStage.RECOGNIZING -> status(VehicleServiceStatus.RECOGNIZING, "음성 인식 중 · 마이크 해제됨")
-        ProductVoiceStage.COMMAND_READY -> status(VehicleServiceStatus.COMMAND_READY, "명령 확인 · Fleet API 전송 준비")
-        ProductVoiceStage.PREPARING -> status(VehicleServiceStatus.VOICE_PREPARING, "폰 키 근접 · 음성 준비 중")
+        ProductVoiceStage.COMMAND_READY -> status(VehicleServiceStatus.COMMAND_READY, "명령 확인 · 차량 연결 준비")
+        ProductVoiceStage.PREPARING -> status(VehicleServiceStatus.VOICE_PREPARING,
+            if (voice.reason == "PRODUCT_VOICE_AUDIO_MODE_BLOCKED" || voice.reason == "INPUT_SILENCED")
+                "마이크 사용 중 · 자동 재개 대기" else "폰 키 근접 · 음성 준비 중")
         else -> when (state.proximity.stage) {
             ProximityStage.DEBOUNCING -> status(VehicleServiceStatus.PROXIMITY_NEAR, "근접 확인 중 · 폰 키 신호 감지")
             ProximityStage.NEAR -> status(VehicleServiceStatus.PROXIMITY_NEAR, "차량 근접 · 음성 준비 대기")
@@ -235,7 +238,7 @@ internal fun productMicrophoneNotificationText(voice: ProductVoiceState, outcome
         ProductVoiceStage.LISTENING -> "폰 키 근접 · ${productVoiceListeningText(outcome)} · 녹음 저장 안 함"
         ProductVoiceStage.RECOGNIZING -> "마이크 해제됨 · 음성 인식 중"
         ProductVoiceStage.STOPPING -> "음성 입력 종료 · 자원 해제 확인 중"
-        ProductVoiceStage.COMMAND_READY -> "음성 명령 확인 · Fleet API 요청 전"
+        ProductVoiceStage.COMMAND_READY -> "음성 명령 확인 · 차량 요청 전"
         ProductVoiceStage.FAILED -> if (voice.reason == ProductVoiceSession.CLEANUP_FAILED)
             "오디오 정리 불명 · 재시작 필요" else "음성 처리 실패 · 종료 중"
         ProductVoiceStage.STOPPED, ProductVoiceStage.BLOCKED -> "음성 대기 중단"

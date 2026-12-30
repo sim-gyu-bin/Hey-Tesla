@@ -151,6 +151,7 @@ internal class FleetFrunkController(
             driveStatePresent = drive != null,
             shiftState = drive?.shiftState,
             speedPresent = drive?.speed != null,
+            moving = drive?.speed?.let { it.trim().toDoubleOrNull() != 0.0 } == true,
             frontTrunkOpen = vehicleState?.let { it.ft != 0 },
             locked = vehicleState?.locked,
             onlineState = response.state,
@@ -220,6 +221,7 @@ internal class FleetFrunkController(
             return@withLock FleetCommandResult.Blocked(safetyError, snapshot)
         }
 
+        if (!canResync()) return@withLock FleetCommandResult.Blocked("COMMAND_CANCELED", snapshot)
         onStage(FleetStage.SENDING_COMMAND, null)
         val cmdStarted = nowMs()
         // Bolt SDK 3.1.5 SignedCommandSenderImpl은 429 외의 HTTP 오류(401/403)와 SocketTimeoutException을
@@ -477,9 +479,10 @@ internal class FleetFrunkController(
                 return "GEAR_NOT_PARK"
             }
             val speed = drive.speed?.trim()?.toDoubleOrNull()
-            if (speed != null && speed > 0.0) {
+            if (drive.speed != null && speed != 0.0) {
                 return "VEHICLE_MOVING"
             }
+            if (shift == null) return "DRIVE_STATE_UNAVAILABLE"
             val vehicleState: VehicleDataResponse.VehicleState? = data.vehicleState
             if (vehicleState == null) return "VEHICLE_STATE_UNAVAILABLE"
             if (vehicleState.ft != 0) {

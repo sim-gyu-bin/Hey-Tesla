@@ -22,8 +22,6 @@ internal class ProductVoiceSession(private val phrases: SpeechCommandPhraseSet =
     private var recognizerReady = false
     private var closeReported = false
     private var captureClean = true
-    private var truncationRetries = 0
-    private var guardRetries = 0
     private var gate: FrunkVoicePolicy? = null
     var microphoneReleased = true
         private set
@@ -83,28 +81,22 @@ internal class ProductVoiceSession(private val phrases: SpeechCommandPhraseSet =
         if (!captureClean) stop(CLEANUP_FAILED)
     }
 
-    /** 잘린 PCM은 절대 인식하지 않는다. 같은 lease 안에서만 새 수집을 최대 두 번 허용한다. */
-    fun retryTruncated(status: ProductUtteranceBuffer.Status, failure: String?, blocked: String?): Boolean {
-        if (status != ProductUtteranceBuffer.Status.TRUNCATED || failure != TRUNCATED ||
-            !retryCapture(TRUNCATED, truncationRetries, blocked)) return false
-        truncationRetries++
-        return true
-    }
+    fun retryTruncated(status: ProductUtteranceBuffer.Status, failure: String?, blocked: String?) =
+        status == ProductUtteranceBuffer.Status.TRUNCATED && failure == TRUNCATED && retryCapture(blocked)
 
-    /** verify가 폐기한 발화만 허용한다. 사용한 명령 게이트는 재사용하지 않는다. */
-    fun retryGuardRejected(status: ProductUtteranceBuffer.Status, reason: ProductVoiceGuardReason?, blocked: String?): Boolean {
-        if (status != ProductUtteranceBuffer.Status.REJECTED || reason == null ||
-            !retryCapture(reason.code, guardRetries, blocked)) return false
-        guardRetries++
-        return true
-    }
+    fun retryGuardRejected(status: ProductUtteranceBuffer.Status, reason: ProductVoiceGuardReason?, blocked: String?) =
+        status == ProductUtteranceBuffer.Status.REJECTED && reason != null && retryCapture(blocked)
 
-    private fun retryCapture(reason: String, retries: Int, blocked: String?): Boolean {
+    fun retryExpired(blocked: String?) = retryCapture(blocked)
+
+    fun retryInterrupted(reason: String?, blocked: String?) = isAudioPause(reason) && retryCapture(blocked)
+
+    private fun retryCapture(blocked: String?): Boolean {
         if (completed || audioPhase != AudioPhase.CAPTURED || gate != null ||
             !microphoneReleased || !captureClean || !streamCleanupConfirmed ||
             !recognizerReady || stopReason.get() != null) return false
-        if (blocked != null || retries >= MAX_CAPTURE_RETRIES) {
-            stop(blocked ?: reason)
+        if (blocked != null) {
+            stop(blocked)
             return false
         }
         audioPhase = AudioPhase.IDLE
@@ -120,10 +112,16 @@ internal class ProductVoiceSession(private val phrases: SpeechCommandPhraseSet =
     }
 
     /** per-stream 완료일 뿐 recognizer full cleanup은 아니다. 원문·합성 점수는 외부로 내보내지 않는다. */
-    fun acceptRecognition(result: KoreanSpeechStreamResult, expectedBytes: Int, startedAt: Long, now: Long): Decision {
+    fun acceptRecognition(result: KoreanSpeechStreamResult, expectedBytes: Int, startedAt: Long, now: Long,
+        discardReason: String? = null): Decision {
         if (completed || audioPhase != AudioPhase.RECOGNIZING) return Decision.STOP
-        audioPhase = AudioPhase.RECOGNIZED
         streamCleanupConfirmed = result.streamCleanupConfirmed
+        if (streamCleanupConfirmed && (result.failure == null || result.failure == KoreanSpeechFailure.CANCELED) &&
+            (isAudioPause(discardReason) || discardReason == EXPIRED || now - startedAt >= FrunkVoicePolicy.COMMAND_MS)) {
+            audioPhase = AudioPhase.CAPTURED
+            return if (retryExpired(null)) Decision.WAIT else Decision.STOP
+        }
+        audioPhase = AudioPhase.RECOGNIZED
         val failure = result.failure?.let(::failureReason) ?: when {
             expectedBytes <= 0 || expectedBytes % 2 != 0 || result.consumedBytes != expectedBytes ->
                 "PRODUCT_VOICE_PCM_INCOMPLETE"
@@ -183,7 +181,10 @@ internal class ProductVoiceSession(private val phrases: SpeechCommandPhraseSet =
     }
 
     companion object {
-        private const val MAX_CAPTURE_RETRIES = 2
+        const val EXPIRED = "FRUNK_VOICE_EXPIRED"
+        const val AUDIO_MODE = "PRODUCT_VOICE_AUDIO_MODE_BLOCKED"
+        const val SILENCED = "INPUT_SILENCED"
+        fun isAudioPause(reason: String?) = reason == AUDIO_MODE || reason == SILENCED
         const val CLEANUP_FAILED = "PRODUCT_VOICE_CLEANUP_FAILED_RESTART_REQUIRED"
         const val TRUNCATED = "PRODUCT_VOICE_UTTERANCE_TRUNCATED"
     }

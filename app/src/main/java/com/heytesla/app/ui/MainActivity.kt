@@ -82,7 +82,8 @@ class MainActivity : ComponentActivity() {
     private fun createActions(): AppActions = AppActions(
         requestPermission = { permission ->
             permissionRequestInFlight = true
-            permissionRequest.launch(arrayOf(permission))
+            permissionRequest.launch(if (permission == android.Manifest.permission.BLUETOOTH_CONNECT)
+                arrayOf(permission, android.Manifest.permission.BLUETOOTH_SCAN) else arrayOf(permission))
         },
         openSystemSettings = { action ->
             if (action == Settings.ACTION_APPLICATION_DETAILS_SETTINGS) permissionReturnPending = true

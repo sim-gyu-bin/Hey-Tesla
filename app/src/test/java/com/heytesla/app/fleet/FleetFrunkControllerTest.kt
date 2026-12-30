@@ -331,6 +331,14 @@ class FleetFrunkControllerTest {
     }
 
     @Test
+    fun missingGearCannotAuthorizeFallbackEvenWhenStopped() = runBlocking {
+        server.enqueue(MockResponse().setBody(vehicleDataJson(null, "0", 0)))
+        val result = newController().executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin)
+        assertEquals("DRIVE_STATE_UNAVAILABLE", result.diagnostic.reason)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
     fun missingDriveStateIsReportedByQueryAndBlocksBeforeAnySignedCommand() = runBlocking {
         val body = JSONObject(vehicleDataJson(null, null, 0)).apply {
             getJSONObject("response").remove("drive_state")
@@ -579,7 +587,7 @@ class FleetFrunkControllerTest {
                         if (vehicleDataCalls == 1 || wakes >= 1 && vehicleDataCalls == 3) {
                             MockResponse().setResponseCode(408).setBody("""{"error":"vehicle unavailable"}""")
                         } else {
-                            MockResponse().setResponseCode(200).setBody(vehicleDataJson(null, null, 0))
+                            MockResponse().setResponseCode(200).setBody(vehicleDataJson("P", "0", 0))
                         }
                     }
                     path.endsWith("/wake_up") -> {
@@ -667,7 +675,10 @@ class FleetFrunkControllerTest {
             var attempts = 0
             server.dispatcher = vehicleDispatcher("P", onHandshake = {}, onFrunkCommand = { attempts++ },
                 faultFor = { if (attempts == 1) fault else null })
-            val result = newController().executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin) { allowed }
+            // 최초 전송 뒤 이탈한 경우에만 재서명 차단을 검증한다.
+            val result = newController().executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin) {
+                attempts == 0 || allowed
+            }
             assertEquals(fault.name, if (recover) 2 else 1, attempts)
             assertEquals(recover, result is FleetCommandResult.Acknowledged)
             if (!recover) assertEquals(fault.fleetReason(), result.diagnostic.reason)

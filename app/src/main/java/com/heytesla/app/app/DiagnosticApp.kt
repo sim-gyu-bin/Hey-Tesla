@@ -49,6 +49,10 @@ import com.heytesla.app.logging.FieldLogStatus
 import com.heytesla.app.logging.FieldRecord
 import com.heytesla.app.logging.FieldStateKeys
 import com.heytesla.app.logging.ProductVoiceDiagnosticJson
+import com.heytesla.app.vehicle.ble.BleAttempt
+import com.heytesla.app.vehicle.ble.TeslaBleKeyStore
+import com.heytesla.app.vehicle.ble.oneShotFrunk
+import com.heytesla.app.fleet.FrunkRoute
 import com.heytesla.app.proximity.BluetoothAclReceiver
 import com.heytesla.app.proximity.GattConnectionInspector
 import com.heytesla.app.proximity.GattSnapshot
@@ -154,6 +158,7 @@ data class DiagnosticState(
     val assistant: Boolean = false,
     val microphonePermission: Boolean = false,
     val bluetoothPermission: Boolean = false,
+    val bluetoothScanPermission: Boolean = false,
     val notificationPermission: Boolean = false,
     val notificationListenerGranted: Boolean = false,
     val networkValidated: Boolean = false,
@@ -277,8 +282,8 @@ class DiagnosticRuntime private constructor(
         )
     } else null
 
-    @Volatile
-    private var cachedFleetConfig: FleetConfig? = null
+    @Volatile private var cachedFleetConfig: FleetConfig? = null
+    @Volatile private var approachGeneration = 0L
 
     private val proximityCoordinator = ProximityCoordinator()
     private var notificationListenerConnected = false
@@ -351,6 +356,9 @@ class DiagnosticRuntime private constructor(
     private val readinessReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             refresh()
+            if (intent?.action == android.app.UiModeManager.ACTION_ENTER_CAR_MODE) {
+                endProximity()
+            }
             if (intent?.action == BluetoothAdapter.ACTION_STATE_CHANGED) {
                 event("BLUETOOTH_STATE_CHANGED")
             }
@@ -377,6 +385,7 @@ class DiagnosticRuntime private constructor(
             readinessReceiver,
             IntentFilter().apply {
                 addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+                addAction(android.app.UiModeManager.ACTION_ENTER_CAR_MODE)
                 addAction(NotificationManager.ACTION_APP_BLOCK_STATE_CHANGED)
                 addAction(NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED)
             },
@@ -464,12 +473,16 @@ class DiagnosticRuntime private constructor(
                 val fp = if (ready) try { fleetVirtualKeyStore.publicKeyFingerprint() } catch (_: Exception) { null } else null
                 FleetRestoreResult(cfgStatus, cfg, tokStatus, ready, fp, tokens?.accessToken?.let(::extractGrantedScopes).orEmpty())
             }
+            val bleKey = if (productionStores) withContext(Dispatchers.IO) {
+                try { TeslaBleKeyStore().hasKey() } catch (_: Exception) { null }
+            } else null
             cachedFleetConfig = config
             update { current ->
                 current.copy(
                     fleet = current.fleet.copy(
                         configStatus = configStatus,
                         authStatus = authStatus,
+                        bleKeyPresent = bleKey,
                         grantedScopes = grantedScopes,
                         usage = fleetUsage.snapshot(),
                         virtualKeyReady = keyReady,
@@ -479,6 +492,11 @@ class DiagnosticRuntime private constructor(
                     ),
                 )
             }
+            if (productionStores) event(when (bleKey) {
+                true -> "BLE_KEY_PRESENT"
+                false -> "BLE_KEY_ABSENT"
+                null -> "BLE_KEY_UNKNOWN"
+            })
             postRestoreWhenLoaded()
         }
     }
@@ -708,7 +726,7 @@ class DiagnosticRuntime private constructor(
         val s = state.value
         if (policy.current != null || microphone != null || s.speechDiagnosticActive) return "LEASE_UNAVAILABLE"
         if (!s.notificationListenerGranted && !s.bluetoothPermission) return "PROXIMITY_ACCESS_REQUIRED"
-        if (productionStores) {
+        if (productionStores && !(s.bluetoothPermission && s.bluetoothScanPermission && s.fleet.bleKeyPresent == true)) {
             if (s.fleet.configStatus != FleetConfigStatus.READY) return "FLEET_CONFIG_REQUIRED"
             if (s.fleet.authStatus != FleetAuthStatus.SIGNED_IN) return "FLEET_LOGIN_REQUIRED"
         }
@@ -836,9 +854,17 @@ class DiagnosticRuntime private constructor(
         }
     }
 
+    // 차량 모드는 중지 신호로만 쓴다. 일반 이어폰 연결이나 통화는 탑승 근거가 아니다.
+    private fun endProximity() {
+        val action = proximityCoordinator.endObservation(now())
+        update { it.copy(proximity = proximityCoordinator.snapshot(notificationListenerConnected, lastGattCount)) }
+        handleProximityAction(action)
+    }
+
     internal fun onNotificationListenerChanged(connected: Boolean, initialPhoneKeyConnected: Boolean) {
         handler.post {
             notificationListenerConnected = connected
+            if (!connected && state.value.proximity.phoneKeyConnected) endProximity()
             proximityCoordinator.syncInitialPhoneKeyState(initialPhoneKeyConnected)
             update {
                 it.copy(
@@ -887,6 +913,7 @@ class DiagnosticRuntime private constructor(
                 onProximityEntered()
             }
             is ProximityAction.Leave -> {
+                approachGeneration++
                 event("PROXIMITY_LEAVE")
                 stopProductVoice(action.reason)
             }
@@ -894,8 +921,14 @@ class DiagnosticRuntime private constructor(
     }
 
     private fun onProximityEntered() {
+        approachGeneration++
         val s = state.value
         if (!s.serviceEnabled || !s.serviceActive) return
+        if (app.getSystemService(android.app.UiModeManager::class.java)?.currentModeType ==
+            android.content.res.Configuration.UI_MODE_TYPE_CAR) {
+            endProximity()
+            return
+        }
         val vin = vehicleVinSnapshot() ?: return
 
         val blocked = productVoicePreparationReason()
@@ -944,26 +977,6 @@ class DiagnosticRuntime private constructor(
             closeUnclaimedPreload(lease.preload)
             update { it.copy(productVoice = ProductVoiceState(ProductVoiceStage.BLOCKED, "VOICE_FGS_START_FAILED")) }
             return
-        }
-        // 새 근접 회차에서만 병렬 준비한다. 이탈·OFF·명령 이관 뒤 늦은 408로 깨우지 않는다.
-        val config = cachedFleetConfig
-        if (config != null && fleetController != null) {
-            scope.launch {
-                fun current() = productVoiceLease === lease && !lease.sealed && !fleetCommandRunning &&
-                    state.value.serviceActive && cachedFleetConfig === config && vehicleVinSnapshot() == vin
-                val tokenResult = fleetController.prepareSession(config, vin, ::current)
-                if (current() && tokenResult is FleetTokenResult.ReloginRequired) {
-                    update {
-                        it.copy(
-                            fleet = it.fleet.copy(
-                                authStatus = FleetAuthStatus.EXPIRED_NEEDS_LOGIN,
-                                grantedScopes = emptyList(),
-                                reason = safeFleetReason(tokenResult.reason),
-                            ),
-                        )
-                    }
-                }
-            }
         }
         handler.postDelayed({
             if (productVoiceLease === lease && lease.service == null) {
@@ -1177,7 +1190,7 @@ class DiagnosticRuntime private constructor(
         if (dispatch) {
             update { it.copy(productVoice = ProductVoiceState(ProductVoiceStage.COMMAND_READY)) }
             event("PRODUCT_VOICE_COMMAND_ACCEPTED")
-            dispatchFleetFrunkOpen(lease.vin)
+            dispatchFrunkOpen(lease.vin)
             return
         }
         gate?.cancel(allowed ?: completion.reason ?: "FRUNK_VOICE_HANDOFF_BLOCKED")
@@ -1192,29 +1205,49 @@ class DiagnosticRuntime private constructor(
         event("PRODUCT_VOICE_STOPPED")
     }
 
-    private fun dispatchFleetFrunkOpen(vin: String) {
-        val controller = fleetController
-        val config = cachedFleetConfig
-        if (controller == null || config == null) {
-            update {
-                it.copy(
-                    fleet = it.fleet.copy(stage = FleetStage.BLOCKED, reason = "FLEET_CONFIG_REQUIRED"),
-                )
-            }
-            record("TESLA_FRUNK_BLOCKED", fleetOutcome = FleetDiagnosticOutcome("FLEET_CONFIG_REQUIRED"))
-            productHaptics.finished(failed = true)
-            return
-        }
+    private fun dispatchFrunkOpen(vin: String) {
         if (fleetCommandRunning) return
         fleetCommandRunning = true
+        val controller = fleetController
+        val config = cachedFleetConfig
         val commandTrial = trialId
+        val generation = approachGeneration
+        val started = now()
+        fun current(): Boolean {
+            val s = state.value
+            return trialId == commandTrial && generation == approachGeneration && s.serviceActive && s.serviceEnabled &&
+                s.productVoiceConsent && s.proximity.stage == com.heytesla.app.proximity.ProximityStage.NEAR &&
+                cachedFleetConfig === config && now() - started in 0 until 40_000L
+        }
         scope.launch {
             try {
-                val result = controller.executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin) {
-                    val current = state.value
-                    trialId == commandTrial && current.serviceActive && current.serviceEnabled &&
-                        current.proximity.stage == com.heytesla.app.proximity.ProximityStage.NEAR &&
-                        cachedFleetConfig === config && vehicleVinSnapshot() == vin
+                onFleetStageChanged(FleetStage.CHECKING_VEHICLE, null)
+                val read: (suspend () -> FleetVehicleSnapshot?)? =
+                    if (controller != null && config != null && state.value.fleet.authStatus == FleetAuthStatus.SIGNED_IN) {
+                        { controller.queryVehicleState(config, vin).getOrNull() }
+                    } else null
+                var route = FrunkRoute.BLE_ONESHOT
+                val result = BleAttempt(::now, ::current).execute({ attempt ->
+                    oneShotFrunk(app, vin, ::now, attempt, read)
+                }) { reason ->
+                    if (controller == null || config == null) return@execute FleetCommandResult.Blocked(reason)
+                    route = FrunkRoute.FLEET_FALLBACK
+                    record("BLE_FALLBACK_TO_FLEET", fleetOutcome = FleetDiagnosticOutcome(reason,
+                        route = route, elapsedMs = now() - started))
+                    if (!current() || vehicleVinSnapshot() != vin) FleetCommandResult.Blocked("COMMAND_CANCELED")
+                    else controller.executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin, ::current)
+                }
+                val outcome = FleetDiagnosticOutcome(result.diagnostic.reason, result.diagnostic.snapshot, route, now() - started)
+                update { it.copy(fleet = it.fleet.copy(lastRoute = route)) }
+                if (trialId != commandTrial || approachGeneration != generation) {
+                    val code = when (result) {
+                        is FleetCommandResult.Acknowledged -> "TESLA_FRUNK_COMMAND_ACKNOWLEDGED"
+                        is FleetCommandResult.Blocked -> "TESLA_FRUNK_BLOCKED"
+                        is FleetCommandResult.TimeoutUnknown -> "TESLA_FRUNK_RESULT_UNKNOWN"
+                        is FleetCommandResult.Failed -> "TESLA_FRUNK_FAILED"
+                    }
+                    record(code, fleetOutcome = outcome)
+                    return@launch
                 }
                 when (result) {
                     is FleetCommandResult.Acknowledged -> {
@@ -1233,7 +1266,7 @@ class DiagnosticRuntime private constructor(
                             )
                         }
                         productHaptics.acknowledged()
-                        record("TESLA_FRUNK_COMMAND_ACKNOWLEDGED", fleetOutcome = result.diagnostic)
+                        record("TESLA_FRUNK_COMMAND_ACKNOWLEDGED", fleetOutcome = outcome)
                     }
                     is FleetCommandResult.TimeoutUnknown -> {
                         proximityCoordinator.markCommandCompleted(now())
@@ -1250,7 +1283,7 @@ class DiagnosticRuntime private constructor(
                             )
                         }
                         productHaptics.finished(failed = true)
-                        record("TESLA_FRUNK_RESULT_UNKNOWN", fleetOutcome = result.diagnostic)
+                        record("TESLA_FRUNK_RESULT_UNKNOWN", fleetOutcome = outcome)
                     }
                     is FleetCommandResult.Blocked -> {
                         proximityCoordinator.markSessionEnded(now(), checkNotNull(result.diagnostic.reason))
@@ -1264,7 +1297,7 @@ class DiagnosticRuntime private constructor(
                             )
                         }
                         productHaptics.finished(failed = true)
-                        record("TESLA_FRUNK_BLOCKED", fleetOutcome = result.diagnostic)
+                        record("TESLA_FRUNK_BLOCKED", fleetOutcome = outcome)
                     }
                     is FleetCommandResult.Failed -> {
                         proximityCoordinator.markSessionEnded(now(), checkNotNull(result.diagnostic.reason))
@@ -1281,7 +1314,7 @@ class DiagnosticRuntime private constructor(
                             )
                         }
                         productHaptics.finished(failed = true)
-                        record("TESLA_FRUNK_FAILED", fleetOutcome = result.diagnostic)
+                        record("TESLA_FRUNK_FAILED", fleetOutcome = outcome)
                     }
                 }
             } finally {
@@ -1592,6 +1625,7 @@ class DiagnosticRuntime private constructor(
                 assistant = assistantActive(),
                 microphonePermission = granted(Manifest.permission.RECORD_AUDIO),
                 bluetoothPermission = granted(Manifest.permission.BLUETOOTH_CONNECT),
+                bluetoothScanPermission = granted(Manifest.permission.BLUETOOTH_SCAN),
                 notificationPermission = granted(Manifest.permission.POST_NOTIFICATIONS),
                 notificationListenerGranted = listenerGranted,
                 networkValidated = FleetFrunkController.isNetworkValidated(app),

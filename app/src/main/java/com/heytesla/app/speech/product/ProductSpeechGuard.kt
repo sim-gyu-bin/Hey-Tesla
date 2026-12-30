@@ -59,6 +59,21 @@ internal class ProductSpeechGuard(pcm: ByteArray, private val endpoint: Int) {
         return true
     }
 
+    /** 로컬 모델이 독립적인 취소어를 생략할 수 있다. 짧은 숨 고름과 달리,
+     * 224ms 종료 후 320ms 이상 떨어진 별도 발화 또는 endpoint 뒤 음성은 백업하지 않는다. */
+    fun localBackupSafe(pcm: ByteArray, vad: ProductVad, window: FloatArray): Boolean {
+        vad.reset()
+        val stride = WINDOW * 2
+        var lastSpeech = -1
+        for (offset in 0..requiredBytes - stride step stride) {
+            ProductUtteranceBuffer.readWindow(pcm, offset, window, 0, WINDOW)
+            if (!vad.secondary(window)) continue
+            if (offset >= endpoint || (lastSpeech >= 0 && offset - lastSpeech >= 10 * stride)) return false
+            lastSpeech = offset + stride
+        }
+        return lastSpeech >= 0
+    }
+
     fun rejection(pcm: ByteArray, vad: ProductVad, window: FloatArray): ProductVoiceGuardReason? {
         // 상대 레벨은 첫 표본, 절대 레벨은 endpoint에 맞춰 각각 20ms씩 자른다.
         var run = 0

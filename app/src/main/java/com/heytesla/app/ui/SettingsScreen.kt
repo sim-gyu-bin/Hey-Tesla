@@ -154,7 +154,7 @@ internal fun SettingsScreen(
                             Text("무터치 진동 안내", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                             Switch(checked = enabled, onCheckedChange = null, enabled = !state.productHapticsPending)
                         }
-                        RowNote("짧게 한 번은 말할 준비, 두 번은 다시 말하기입니다. 진동이 끝난 뒤 말해 주세요.")
+                        RowNote("처음 두 번 진동한 뒤 말해 주세요. 다시 들을 때는 진동하지 않습니다.")
                         RowNote("길게 한 번은 차량 응답, 두 번은 실패입니다. 실제로 열렸는지는 직접 확인하세요.")
                         if (state.productHapticsPreferenceFailed) {
                             Text(
@@ -163,6 +163,12 @@ internal fun SettingsScreen(
                             )
                         }
                     }
+                }
+            }
+            if (state.fleet.configStatus == FleetConfigStatus.READY) {
+                state.fleet.usage?.let { usage ->
+                    SectionHeader("Fleet API 사용량")
+                    FleetUsageSummary(usage)
                 }
             }
             SectionHeader("앱·진단")
@@ -219,13 +225,13 @@ private fun PermissionDetail(state: DiagnosticState, actions: AppActions) {
         actions = actions,
     )
     PermissionRow(
-        title = "Bluetooth 연결 확인 (보조)",
-        granted = state.bluetoothPermission,
+        title = "Bluetooth 검색·연결 (선택)",
+        granted = state.bluetoothPermission && state.bluetoothScanPermission,
         requestPermission = Manifest.permission.BLUETOOTH_CONNECT,
         actions = actions,
     )
     SettingsDetailContent {
-        RowNote("BLE 스캔과 위치 권한을 사용하지 않습니다. 공식 Tesla 앱의 폰 키 연결 신호만 관찰합니다.")
+        RowNote("대기 중에는 스캔하지 않습니다. 명령을 확인한 뒤에만 차량을 검색하며, 권한이 없으면 Fleet API를 사용합니다.")
     }
 }
 
@@ -283,7 +289,7 @@ private fun permissionMenuSummary(state: DiagnosticState): String {
     val granted = (if (state.notificationListenerGranted) 1 else 0) +
         (if (state.microphonePermission) 1 else 0) +
         (if (state.notificationPermission) 1 else 0) +
-        (if (state.bluetoothPermission) 1 else 0)
+        (if (state.bluetoothPermission && state.bluetoothScanPermission) 1 else 0)
     return when (granted) {
         4 -> "모두 허용됨"
         0 -> "허용 필요"
@@ -322,8 +328,9 @@ private fun ProductVoiceConsentSection(state: DiagnosticState, onSetConsent: (Bo
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("공식 Tesla 앱의 폰 키 연결이 감지되면 마이크 음성 대기를 시작합니다. 잠금·주머니 안에서도 대기할 수 있습니다.")
-                    Text("명령이 인정되면 오디오를 해제하고 Tesla Fleet API로 주차(P) 상태를 확인한 뒤 프렁크 열기를 한 번 요청합니다.")
-                    Text("차량이 수면 중이면 명령 확정 후 5분당 최대 1회 깨우기를 시도합니다. 인식·전송만으로 물리 열림을 보장하지 않습니다.")
+                    Text("통화가 끝나면 다시 듣습니다. 폰 키 연결이 유지되면 탑승 후에도 대기할 수 있습니다.")
+                    Text("명령 확인 후에만 Bluetooth로 차량을 찾습니다. 연결 준비 실패 시 Fleet API로 전환하며 차량을 깨울 수 있습니다.")
+                    Text("주차(P)를 확인한 뒤에만 개방을 요청합니다. 실제 열림은 직접 확인하세요.")
                     Text("타인의 말이나 재생음도 인식할 수 있습니다. 음성은 화자 인증이 아닙니다.")
                     Text("OpenAI API 키를 등록하면 온라인에서 짧은 발화를 OpenAI(gpt-live-transcribe)로 전송합니다. 음영 지역에서는 기기 로컬 모델로 전환됩니다.")
                     Text("개발 확인용 인식 텍스트는 앱 내부 백업 제외 영역에 자동 보관하고 홈에 최근 결과를 표시합니다. 서비스 OFF 또는 동의 철회는 언제든 가능합니다.")

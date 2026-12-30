@@ -106,7 +106,23 @@ internal class ProductUtteranceBuffer(private val vad: ProductVad) {
     /** 실제 입력 부족(EOF 포함)은 거절한다. 앱에서는 AudioRecord 해제 확인 후에만 호출한다. */
     fun verify(): Boolean = verify(null)
 
-    /** 로컬 검증 실패는 그대로다. 완전한 관측만 동기 전송 동안 빌려주고 응답 대기 전에 지운다. */
+    private var backupWindow = false
+    private var retainForReview = false
+
+    /** commit 뒤 연결이 끊겨도 같은 턴의 전체 PCM만 빌려준다. 기한·예외·취소 모두 소거한다. */
+    suspend fun <T> withBackupWindow(owner: ProductVad, block: suspend () -> T): T {
+        check(owner === vad && status == Status.OBSERVED && !retainForReview)
+        retainForReview = true
+        try {
+            return block()
+        } finally {
+            retainForReview = false
+            backupWindow = false
+            if (status == Status.REJECTED) discard(Status.REJECTED)
+        }
+    }
+
+    /** 후행 관측까지 모두 확보된 두 종류만 동기 백업 가능. 콜백 반환·예외 모두 즉시 소거한다. */
     fun verifyForLive(owner: ProductVad, sendFull: (tailQuiet: Boolean) -> Unit): Boolean {
         check(owner === vad && status == Status.OBSERVED)
         return verify(sendFull)
@@ -123,10 +139,16 @@ internal class ProductUtteranceBuffer(private val vad: ProductVad) {
                     try {
                         if (sendFull != null && guardReason != ProductVoiceGuardReason.TAIL_OBSERVATION_INCOMPLETE) {
                             bytes = observedBytes
-                            sendFull(requireNotNull(guard).tailQuiet(requireNotNull(pcm), vad, window))
+                            val quiet = requireNotNull(guard).tailQuiet(requireNotNull(pcm), vad, window)
+                            backupWindow = quiet && (guardReason == ProductVoiceGuardReason.INTERNAL_GAP ||
+                                guardReason == ProductVoiceGuardReason.TRAILING_RELATIVE_LEVEL)
+                            sendFull(quiet)
                         }
                     } finally {
-                        discard(Status.REJECTED)
+                        if (!retainForReview || !backupWindow) {
+                            backupWindow = false
+                            discard(Status.REJECTED)
+                        }
                     }
                 }
             }
@@ -140,6 +162,11 @@ internal class ProductUtteranceBuffer(private val vad: ProductVad) {
     }
 
     fun verifiedBy(owner: ProductVad) = status == Status.COMPLETE && pcm != null && owner === vad
+
+    fun allowsBackup(owner: ProductVad) = backupWindow && owner === vad && pcm != null
+
+    fun checkBackupSpeech(owner: ProductVad) = allowsBackup(owner) &&
+        requireNotNull(guard).localBackupSafe(requireNotNull(pcm), vad, window)
 
     private fun discard(reason: Status): Status {
         status = reason

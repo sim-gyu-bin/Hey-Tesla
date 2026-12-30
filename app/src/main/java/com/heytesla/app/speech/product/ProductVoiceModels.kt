@@ -113,9 +113,10 @@ internal class ProductVoiceModels private constructor(
     }
 
     @Synchronized fun decode(utterance: ProductUtteranceBuffer, canceled: () -> Boolean): KoreanSpeechStreamResult {
-        check(closed == null && utterance.verifiedBy(this))
+        check(closed == null && (utterance.verifiedBy(this) || utterance.allowsBackup(this)))
         val recognizer = synchronized(asrLock) {
             val failure = prepareLocal(canceled)
+            if (failure == KoreanSpeechFailure.CANCELED && local?.recognizerCleanupConfirmed == true) local = null
             local?.owner ?: return KoreanSpeechStreamResult(null, failure, null, null, 0, false, true, false)
         }
         return recognizer.decode(requireNotNull(utterance.pcm), utterance.bytes, canceled)
@@ -178,7 +179,7 @@ internal class ProductVoiceModels private constructor(
                 return Preparation(null, failure, loadMs, clean)
             }
             try {
-                if (!canceled()) endpoint = backend.load(config(silence = 0.640f, threshold = 0.30f))
+                if (!canceled()) endpoint = backend.load(config(silence = 0.640f, threshold = 0.42f))
                 if (endpoint != null && !canceled()) guard = backend.load(config(silence = 0.224f, threshold = 0.50f))
             } catch (_: Exception) {
                 return abort(KoreanSpeechFailure.LOAD_FAILED)

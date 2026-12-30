@@ -97,15 +97,23 @@ internal class ProductTranscription(
         data object Verified : Review
         data object Rejected : Review
         data object Canceled : Review
-        class FullLive(val result: KoreanSpeechStreamResult) : Review
+        class FullAudio(val result: KoreanSpeechStreamResult) : Review
     }
 
-    /** 마이크 해제 후에만 진입한다. 가드 분기에는 로컬 디코더 자체를 전달하지 않는다. */
-    suspend fun review(buffer: ProductUtteranceBuffer, owner: ProductVad): Review {
+    /** 마이크 해제 후에만 진입한다. Live 결과가 있거나 꼬리가 잘렸으면 재해석하지 않는다. */
+    suspend fun review(buffer: ProductUtteranceBuffer, owner: ProductVad,
+        local: ((ProductUtteranceBuffer, () -> Boolean) -> KoreanSpeechStreamResult)? = null): Review {
+        if (local == null) return reviewAudio(buffer, owner, null)
+        return buffer.withBackupWindow(owner) { reviewAudio(buffer, owner, local) }
+    }
+
+    private suspend fun reviewAudio(buffer: ProductUtteranceBuffer, owner: ProductVad,
+        local: ((ProductUtteranceBuffer, () -> Boolean) -> KoreanSpeechStreamResult)?): Review {
         check(setup != null)
         val onset = requireNotNull(buffer.startedAt)
         val start = now()
         var committed = false
+        fun canceled() = stopped() || now() - onset !in 0 until FrunkVoicePolicy.COMMAND_MS
         var commitAt = 0L
         val verified = buffer.verifyForLive(owner) { safeForFullLive ->
             commitAt = now()
@@ -116,8 +124,6 @@ internal class ProductTranscription(
             }
         }
         if (verified) return Review.Verified
-
-        // 여기서는 PCM이 이미 소거됐다. 준비 실패·전송 실패·최종 만료 모두 원래 거절 사유를 유지한다.
         val budget = minOf(finalMs, FrunkVoicePolicy.COMMAND_MS - (commitAt - onset))
         val final = try {
             if (committed) withTimeoutOrNull(budget - (now() - commitAt)) { live.awaitFinal() }
@@ -132,10 +138,22 @@ internal class ProductTranscription(
                 final != null && final.text == null -> VoiceFallback.ERROR
                 else -> VoiceFallback.FINAL_TIMEOUT
             }
+            if (final == null && local != null && !canceled()) {
+                when (fallback) {
+                    VoiceFallback.OFFLINE, VoiceFallback.CONNECT_TIMEOUT, VoiceFallback.CONNECT_FAILED,
+                    VoiceFallback.NO_KEY, VoiceFallback.NOT_READY -> {
+                        if (buffer.checkBackupSpeech(owner) && !canceled()) {
+                            engine = VoiceEngine.ZIPFORMER
+                            return Review.FullAudio(local(buffer, ::canceled))
+                        }
+                    }
+                    else -> Unit
+                }
+            }
             return Review.Rejected
         }
         engine = VoiceEngine.OPENAI_LIVE
-        return Review.FullLive(KoreanSpeechStreamResult(final.text, null, final.receivedAt - start,
+        return Review.FullAudio(KoreanSpeechStreamResult(final.text, null, final.receivedAt - start,
             end - final.receivedAt, buffer.bytes, true, true, false))
     }
 

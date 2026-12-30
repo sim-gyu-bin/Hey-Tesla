@@ -15,7 +15,12 @@ data class FleetUsageSnapshot(
     val commandCount: Int,
     val estimatedUsd: Double,
     val proactiveWakePaused: Boolean,
-)
+) {
+    val remainingUsd: Double
+        get() = (FleetUsageMeter.MONTHLY_BUDGET_USD - estimatedUsd).coerceAtLeast(0.0)
+    val remainingFraction: Float
+        get() = (remainingUsd / FleetUsageMeter.MONTHLY_BUDGET_USD).toFloat().coerceIn(0f, 1f)
+}
 
 internal data class FleetUsageCounts(
     val month: String,
@@ -95,5 +100,7 @@ internal class FleetUsageMeter(
         const val WAKE_USD = 0.02
         const val MONTHLY_BUDGET_USD = 10.0
         const val PROACTIVE_WAKE_CAP_USD = 8.50
+        val safetyThresholdFraction =
+            ((MONTHLY_BUDGET_USD - PROACTIVE_WAKE_CAP_USD) / MONTHLY_BUDGET_USD).toFloat()
     }
 }

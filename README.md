@@ -1,21 +1,21 @@
 # Hey Tesla
 
-**공식 Tesla 폰 키 근접 감지 + 음성 인식("프렁크 열어줘") + 직접 Tesla Fleet API 호출 기반 Android 네이티브 핸즈프리 프렁크 앱 (`1.0.0`, `versionCode = 102`).**
+**공식 폰 키 신호로 음성을 기다리고, “프렁크 열어줘”를 확인한 뒤에만 차량에 연결하는 Android 앱입니다.**
 
-> **v1.0.0 전환**: 기존 자체 BLE 스캔·직접 GATT 연결 코드를 전면 제거하고(`archive/ble-v0.101.0` 브랜치에 보관), **BLE 스캔 0회 · 자체 GATT 연결 0회 · 중계 서버 0대** 구조로 전환했다. 현재 소스·설치본·검증 수치는 [기기 검증 단일 정본](wiki/Device-Validation.md#현재-소스설치검증-상태)을 따른다. 호스트 빌드·테스트 통과는 실차 검증 완료를 뜻하지 않는다.
+대기 중에는 차량 검색·GATT 연결·Fleet 조회를 하지 않습니다. 명령 확인 후 기존 BLE 키로 한 번 연결하며, 전송 전 연결 준비에 실패한 경우에만 Fleet API로 전환합니다. [기기 검증 상태](wiki/Device-Validation.md#현재-소스설치검증-상태)
 
 ```mermaid
 flowchart TD
     A["차량 접근 · 공식 Tesla 앱 폰 키 연결"] --> B["스캔 없는 근접 감지 (알림 리스너 + ACL LE 보조)"]
-    B --> C["1.5초 디바운스 · 토큰 사전 갱신(wake 없음)"]
+    B --> C["1.5초 디바운스 · 차량 호출 없음"]
     C --> D["VoiceInteractionService → 마이크 FGS · 음성 대기"]
     D --> E["OpenAI gpt-live-transcribe (음영 시 로컬 Zipformer)"]
     E --> F["정확 명령 '프렁크 열어줘' 인정 · 오디오 실제 해제"]
-    F --> G["Fleet API vehicle_data 주차(P) 확인 · 수면 시 최대 1회 wake"]
-    G --> H["Bolt SDK 3.1.5 + AndroidKeyStore P-256 서명 프렁크 개방 (무재시도)"]
+    F --> G["단발 BLE · 연결 준비 실패 시 Fleet"]
+    G --> H["닫힘 및 주차(P) 확인 후 개방 요청 · 결과 불명 시 재전송 금지"]
 ```
 
-## 핵심 구성 (v1.0.0)
+## 핵심 구성
 
 | 영역 | 구현 |
 | --- | --- |
