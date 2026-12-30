@@ -178,8 +178,8 @@ internal class ProductVoiceModels private constructor(
                 return Preparation(null, failure, loadMs, clean)
             }
             try {
-                if (!canceled()) endpoint = backend.load(config(0.640f))
-                if (endpoint != null && !canceled()) guard = backend.load(config(0.224f))
+                if (!canceled()) endpoint = backend.load(config(silence = 0.640f, threshold = 0.30f))
+                if (endpoint != null && !canceled()) guard = backend.load(config(silence = 0.224f, threshold = 0.50f))
             } catch (_: Exception) {
                 return abort(KoreanSpeechFailure.LOAD_FAILED)
             } catch (_: LinkageError) {
@@ -198,9 +198,9 @@ internal class ProductVoiceModels private constructor(
             false
         }
 
-        private fun config(silence: Float) = VadModelConfig(
+        private fun config(silence: Float, threshold: Float) = VadModelConfig(
             sileroVadModelConfig = SileroVadModelConfig(
-                model = MODEL, threshold = 0.50f,
+                model = MODEL, threshold = threshold,
                 windowSize = ProductUtteranceBuffer.WINDOW, minSpeechDuration = 0.096f,
                 minSilenceDuration = silence, maxSpeechDuration = 12f,
             ),

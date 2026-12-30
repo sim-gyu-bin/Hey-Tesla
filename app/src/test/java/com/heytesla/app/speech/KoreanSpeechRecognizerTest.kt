@@ -392,7 +392,7 @@ class KoreanSpeechRecognizerTest {
             val silero = config.sileroVadModelConfig
             assertEquals(16_000, config.sampleRate)
             assertEquals(512, silero.windowSize)
-            assertEquals(0.50f, silero.threshold, 0f)
+            assertEquals(if (id == 1) 0.30f else 0.50f, silero.threshold, 0f)
             assertEquals(0.096f, silero.minSpeechDuration, 0f)
             assertEquals(if (id == 1) 0.640f else 0.224f, silero.minSilenceDuration, 0f)
             if (failLoad == id) throw UnsatisfiedLinkError()

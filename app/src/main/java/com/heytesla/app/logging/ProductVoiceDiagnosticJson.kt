@@ -33,7 +33,10 @@ internal object ProductVoiceDiagnosticJson {
         append(",\"microphoneReleased\":").append(diagnostic.microphoneReleased)
         append(",\"streamCleanupConfirmed\":").append(diagnostic.streamCleanupConfirmed)
         append(",\"recognizerCleanupConfirmed\":").append(diagnostic.recognizerCleanupConfirmed)
-        // 일반 관측에만 고정 라우팅 코드를 추가한다. 전용 원문 파일의 schema2는 유지한다.
+        // 캡처 레벨·라우팅은 일반 관측에만 추가하고 전용 원문 파일의 schema2는 유지한다.
+        if (includeGuardReason && captureOutcome) {
+            diagnostic.peakRms?.takeIf { it in 0..32768 }?.let { append(",\"peakRms\":").append(it) }
+        }
         if (includeGuardReason && captureOutcome && diagnostic.engine != null) {
             append(",\"engine\":").append(FieldJson.quote(diagnostic.engine.name))
             // 준비·최종 응답 타임아웃을 구별하고, 과거 TIMEOUT을 새 관측으로 만들지 않는다.

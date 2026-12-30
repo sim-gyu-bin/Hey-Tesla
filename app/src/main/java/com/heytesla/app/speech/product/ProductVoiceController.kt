@@ -152,6 +152,7 @@ internal class ProductVoiceController(
                 activeTurn = turn
                 val captureStarted = now()
                 var captureMs: Long? = null
+                var peakRms: Int? = null
                 var result: KoreanSpeechStreamResult? = null
                 var decision: ProductVoiceSession.Decision? = null
                 var truncated = false
@@ -171,6 +172,7 @@ internal class ProductVoiceController(
                         }
                     }
                     captureMs = elapsed(captureStarted)
+                    peakRms = captured.peakRms
                     session.captureFinished(captured.microphoneReleased, captured.cleanupConfirmed)
                     truncated = utterance.status == ProductUtteranceBuffer.Status.TRUNCATED &&
                         captured.failure == ProductVoiceSession.TRUNCATED
@@ -277,6 +279,7 @@ internal class ProductVoiceController(
                         microphoneReleased = session.microphoneReleased,
                         streamCleanupConfirmed = session.streamCleanupConfirmed,
                         recognizerCleanupConfirmed = session.recognizerCleanupConfirmed,
+                        peakRms = peakRms,
                         guardReason = rejectedGuard, engine = turn.engine, fallback = turn.fallback,
                         fullLiveGuard = utterance.guardReason.takeIf { turn.engine == VoiceEngine.OPENAI_LIVE })
                     utterance.clear()

@@ -1,11 +1,13 @@
 package com.heytesla.app.fleet
 
 import com.boltfortesla.teslafleetsdk.TeslaFleetApi
+import com.boltfortesla.teslafleetsdk.net.api.vehicle.commands.ErrorResultException
 import com.boltfortesla.teslafleetsdk.net.api.vehicle.commands.UnrecoverableHttpException
 import com.boltfortesla.teslafleetsdk.net.api.vehicle.commands.VehicleTemporarilyUnavailableException
 import com.google.protobuf.ByteString
 import com.tesla.generated.signatures.Signatures
 import com.tesla.generated.universalmessage.UniversalMessage
+import com.tesla.generated.universalmessage.UniversalMessage.MessageFault_E as MessageFault
 import com.tesla.generated.vcsec.Vcsec
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -606,6 +608,86 @@ class FleetFrunkControllerTest {
         assertEquals(1, wakes)
     }
 
+    private suspend fun seedSession() {
+        server.dispatcher = vehicleDispatcher("P", onHandshake = {}, onFrunkCommand = {})
+        val result = newController().executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin)
+        assertTrue(result is FleetCommandResult.Acknowledged)
+        assertTrue(!sessionStore.read().isNullOrBlank())
+    }
+
+    @Test
+    fun staleEpochIsResignedOnceAndNewEpochSurvivesControllerRestart() = runBlocking {
+        seedSession()
+        val epochs = mutableListOf<Int>()
+        val usage = FleetUsageMeter()
+        var handshakes = 0
+        server.dispatcher = vehicleDispatcher("P", onHandshake = { handshakes++ }, onFrunkCommand = {},
+            faultFor = { epoch ->
+                epochs += epoch
+                if (epoch == 7) MessageFault.MESSAGEFAULT_ERROR_INCORRECT_EPOCH else null
+            })
+        val result = newController(usage = usage).executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin)
+        assertTrue(result is FleetCommandResult.Acknowledged)
+        assertEquals(listOf(7, 9), epochs)
+        assertEquals(2, usage.snapshot().commandCount)
+        val next = newController().executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin)
+        assertTrue(next is FleetCommandResult.Acknowledged)
+        assertEquals(listOf(7, 9, 9), epochs)
+        assertEquals(0, handshakes)
+    }
+
+    @Test
+    fun secondExpiredResponseStopsAndDiscardsBothSessionCaches() = runBlocking {
+        seedSession()
+        var attempts = 0
+        val controller = newController()
+        server.dispatcher = vehicleDispatcher("P", onHandshake = {}, onFrunkCommand = { attempts++ },
+            faultFor = { MessageFault.MESSAGEFAULT_ERROR_TIME_EXPIRED })
+        val result = controller.executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin)
+        assertTrue(result is FleetCommandResult.Failed)
+        assertEquals("FLEET_FAULT_TIME_EXPIRED", result.diagnostic.reason)
+        assertEquals(2, attempts)
+        assertTrue(sessionStore.read() == null)
+        var handshakes = 0
+        server.dispatcher = vehicleDispatcher("P", onHandshake = { handshakes++ }, onFrunkCommand = {})
+        val next = controller.executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin)
+        assertTrue(next is FleetCommandResult.Acknowledged)
+        assertEquals(1, handshakes)
+    }
+
+    @Test
+    fun counterAndSignatureRecoverButBusyTimeoutAndEndedApproachNeverResend() = runBlocking {
+        for ((fault, allowed, recover) in listOf(
+            Triple(MessageFault.MESSAGEFAULT_ERROR_INVALID_TOKEN_OR_COUNTER, true, true),
+            Triple(MessageFault.MESSAGEFAULT_ERROR_INVALID_SIGNATURE, true, true),
+            Triple(MessageFault.MESSAGEFAULT_ERROR_BUSY, true, false),
+            Triple(MessageFault.MESSAGEFAULT_ERROR_TIMEOUT, true, false),
+            Triple(MessageFault.MESSAGEFAULT_ERROR_INCORRECT_EPOCH, false, false),
+        )) {
+            var attempts = 0
+            server.dispatcher = vehicleDispatcher("P", onHandshake = {}, onFrunkCommand = { attempts++ },
+                faultFor = { if (attempts == 1) fault else null })
+            val result = newController().executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin) { allowed }
+            assertEquals(fault.name, if (recover) 2 else 1, attempts)
+            assertEquals(recover, result is FleetCommandResult.Acknowledged)
+            if (!recover) assertEquals(fault.fleetReason(), result.diagnostic.reason)
+        }
+    }
+
+    @Test
+    fun vehicleErrorsExposeOnlyTheirCategory() {
+        for ((error, reason) in listOf(
+            ErrorResultException.ActionFailureException("private") to "FLEET_ACTION_FAILED",
+            ErrorResultException.VehicleSecurityFailureException(Vcsec.FromVCSECMessage.getDefaultInstance()) to
+                "FLEET_SECURITY_FAILED",
+            ErrorResultException.InfotainmentFailureException(
+                com.tesla.generated.carserver.server.CarServer.Response.getDefaultInstance(),
+            ) to "FLEET_INFOTAINMENT_FAILED",
+        )) {
+            assertEquals(reason, safeFleetReason(FleetFrunkController.classifyReason(error)))
+        }
+    }
+
     @Test
     fun timeoutOnSignedCommandNeverRetriesAutomatically() = runBlocking {
         var frunkAttempts = 0
@@ -647,6 +729,7 @@ class FleetFrunkControllerTest {
         ft: Int = 0,
         onHandshake: () -> Unit,
         onFrunkCommand: () -> Unit,
+        faultFor: ((Int) -> MessageFault?)? = null,
     ) = object : Dispatcher() {
         override fun dispatch(request: RecordedRequest): MockResponse {
             val path = request.path.orEmpty()
@@ -654,7 +737,7 @@ class FleetFrunkControllerTest {
                 path.contains("/vehicle_data") ->
                     MockResponse().setResponseCode(200).setBody(vehicleDataJson(shiftState, speed, ft))
                 path.endsWith("/fleet_status") -> fleetStatusResponse()
-                path.endsWith("/signed_command") -> handleSignedCommand(request, onHandshake, onFrunkCommand)
+                path.endsWith("/signed_command") -> handleSignedCommand(request, onHandshake, onFrunkCommand, faultFor)
                 else -> MockResponse().setResponseCode(404)
             }
         }
@@ -706,6 +789,7 @@ class FleetFrunkControllerTest {
         request: RecordedRequest,
         onHandshake: () -> Unit,
         onFrunkCommand: () -> Unit,
+        faultFor: ((Int) -> MessageFault?)? = null,
     ): MockResponse {
         val json = JSONObject(request.body.readUtf8())
         val raw = Base64.getDecoder().decode(json.getString("routable_message"))
@@ -720,6 +804,15 @@ class FleetFrunkControllerTest {
                 unsigned.closureMoveRequest.frontTrunk,
             )
             onFrunkCommand()
+            faultFor?.invoke(msg.signatureData.getHMACPersonalizedData().epoch.byteAt(0).toInt())?.let { fault ->
+                val reply = UniversalMessage.RoutableMessage.parseFrom(buildHandshakeResponse(msg, epoch = 9))
+                    .toBuilder()
+                    .setSignedMessageStatus(UniversalMessage.MessageStatus.newBuilder()
+                        .setOperationStatus(UniversalMessage.OperationStatus_E.OPERATIONSTATUS_ERROR)
+                        .setSignedMessageFault(fault))
+                    .build()
+                return signedResponse(reply.toByteArray())
+            }
             val vcsecResp = Vcsec.FromVCSECMessage.newBuilder()
                 .setCommandStatus(
                     Vcsec.CommandStatus.newBuilder()
@@ -734,11 +827,15 @@ class FleetFrunkControllerTest {
                 .build()
                 .toByteArray()
         }
+        return signedResponse(responseBytes)
+    }
+
+    private fun signedResponse(responseBytes: ByteArray): MockResponse {
         val b64 = Base64.getEncoder().encodeToString(responseBytes)
         return MockResponse().setResponseCode(200).setBody("""{"response":"$b64"}""")
     }
 
-    private fun buildHandshakeResponse(hello: UniversalMessage.RoutableMessage): ByteArray {
+    private fun buildHandshakeResponse(hello: UniversalMessage.RoutableMessage, epoch: Byte = 7): ByteArray {
         val sharedX = KeyAgreement.getInstance("ECDH").run {
             init(vehicleKeyPair.private)
             doPhase(appKeyPair.public, true)
@@ -750,7 +847,7 @@ class FleetFrunkControllerTest {
             .setCounter(1)
             .setClockTime(100)
             .setPublicKey(ByteString.copyFrom(uncompressedSec1(vehicleKeyPair.public as ECPublicKey)))
-            .setEpoch(ByteString.copyFrom(ByteArray(16) { 7 }))
+            .setEpoch(ByteString.copyFrom(ByteArray(16) { epoch }))
             .setStatus(Signatures.Session_Info_Status.SESSION_INFO_STATUS_OK)
             .build()
             .toByteArray()

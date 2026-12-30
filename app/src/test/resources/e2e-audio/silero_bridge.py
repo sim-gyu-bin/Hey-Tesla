@@ -6,13 +6,13 @@ import numpy as np
 import sherpa_onnx
 
 
-def detector(path, silence):
+def detector(path, silence, threshold):
     config = sherpa_onnx.VadModelConfig()
     config.sample_rate = 16000
     config.num_threads = 1
     silero = config.silero_vad
     silero.model = path
-    silero.threshold = 0.50
+    silero.threshold = threshold
     silero.window_size = 512
     silero.min_speech_duration = 0.096
     silero.min_silence_duration = silence
@@ -21,7 +21,7 @@ def detector(path, silence):
 
 
 def main():
-    detectors = {b'P': detector(sys.argv[1], 0.640), b'S': detector(sys.argv[1], 0.224)}
+    detectors = {b'P': detector(sys.argv[1], 0.640, 0.30), b'S': detector(sys.argv[1], 0.224, 0.50)}
     source, sink = sys.stdin.buffer, sys.stdout.buffer
     sink.write(b'K')
     sink.flush()

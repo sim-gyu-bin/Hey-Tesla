@@ -18,7 +18,36 @@ internal data class ProductCaptureResult(
     val failure: String?,
     val microphoneReleased: Boolean,
     val cleanupConfirmed: Boolean,
+    val peakRms: Int?,
 )
+
+// 비차단 read가 잘게 나뉘어도 20ms 단위로 계산한다. PCM은 별도로 보관하지 않는다.
+internal class CapturePeakRms {
+    private var samples = 0
+    private var squares = 0L
+    private var peakSquares = 0L
+    private var hasFrame = false
+
+    fun accept(pcm: ByteArray, count: Int) {
+        for (i in 0 until count step 2) {
+            val sample = ProductUtteranceBuffer.sample(pcm, i)
+            squares += sample * sample
+            if (++samples == ProductUtteranceBuffer.CHUNK_BYTES / 2) {
+                peakSquares = maxOf(peakSquares, squares)
+                hasFrame = true
+                samples = 0
+                squares = 0L
+            }
+        }
+    }
+
+    fun value(): Int? {
+        if (!hasFrame && samples == 0) return null
+        val full = peakSquares.toDouble() / (ProductUtteranceBuffer.CHUNK_BYTES / 2)
+        val tail = if (samples == 0) 0.0 else squares.toDouble() / samples
+        return kotlin.math.sqrt(maxOf(full, tail)).toInt()
+    }
+}
 
 /** 하나의 AudioRecord로 무기한 idle을 기다린다. 반환 시에는 callback·AudioRecord 해제를 모두 시도했다. */
 internal object ProductMicCapture {
@@ -40,6 +69,7 @@ internal object ProductMicCapture {
         var cleanupConfirmed = true
         var failure: String? = null
         val chunk = ByteArray(ProductUtteranceBuffer.CHUNK_BYTES)
+        val peak = CapturePeakRms()
         try {
             safetyReason(context, audioManager)?.let { stopped.compareAndSet(null, it) }
             if (stopped.get() == null) {
@@ -48,7 +78,7 @@ internal object ProductMicCapture {
                 check(minimum > 0)
                 microphoneReleased = false
                 val audio = AudioRecord.Builder()
-                    .setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+                    .setAudioSource(MediaRecorder.AudioSource.MIC)
                     .setAudioFormat(AudioFormat.Builder().setSampleRate(ProductUtteranceBuffer.RATE)
                         .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
@@ -103,6 +133,7 @@ internal object ProductMicCapture {
                             failure = "AUDIO_READ_FAILED"
                             break
                         }
+                        peak.accept(chunk, count)
                         val status = utterance.append(chunk, count, now())
                         chunk.fill(0)
                         if (count > 0 && utterance.pcm != null && stopped.get() == null) onAudio(utterance)
@@ -151,7 +182,7 @@ internal object ProductMicCapture {
             }
         }
         ProductCaptureResult(stopped.get() ?: failure, microphoneReleased,
-            cleanupConfirmed && microphoneReleased)
+            cleanupConfirmed && microphoneReleased, peak.value())
     }
 
     /** 통화 권한 없이 OS 오디오 mode만 관측한다. 통화/통신/벨소리 모드는 모두 중단한다. */

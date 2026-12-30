@@ -51,11 +51,14 @@ class FieldEventLogTest {
     @Test fun diagnosticFailureOnlyRecordsBoundedFleetCodesAndCannotLeakMessages() {
         val failure = record("FLEET_DIAGNOSTIC_QUERY_FAILED")
         assertTrue(FieldEvents.isAllowed(failure.event))
-        for (reason in listOf("FLEET_HTTP_408", "VEHICLE_ASLEEP", "AUTH_HTTP_401", "NETWORK_OFFLINE")) {
+        for (reason in listOf("FLEET_HTTP_408", "VEHICLE_ASLEEP", "AUTH_HTTP_401", "NETWORK_OFFLINE",
+            "FLEET_FAULT_TIME_EXPIRED", "FLEET_FAULT_INVALID_SIGNATURE", "FLEET_ACTION_FAILED",
+            "FLEET_SECURITY_FAILED", "FLEET_INFOTAINMENT_FAILED")) {
             val json = FieldJson.encode(failure.copy(fleetOutcome = FleetDiagnosticOutcome(reason)))
             assertTrue(json.contains("\"fleet\":{\"reason\":\"$reason\"}"))
         }
-        for (unsafe in listOf("PRIVATE_TOKEN", "FLEET_HTTP_408 private body", "FLEET_HTTP_123456")) {
+        for (unsafe in listOf("PRIVATE_TOKEN", "FLEET_HTTP_408 private body", "FLEET_HTTP_123456",
+            "FLEET_FAULT_PRIVATE_TOKEN", "FLEET_FAULT_BUSY private body")) {
             val json = FieldJson.encode(failure.copy(fleetOutcome = FleetDiagnosticOutcome(unsafe)))
             assertTrue(json.contains("\"fleet\":{\"reason\":\"FLEET_QUERY_FAILED\"}"))
             assertFalse(json.contains(unsafe))
@@ -96,6 +99,17 @@ class FieldEventLogTest {
             if (reason == null) assertTrue(summary.isNull("reason"))
             else assertEquals(if (reason == "PRIVATE_REASON") "FLEET_QUERY_FAILED" else reason, summary.getString("reason"))
         }
+    }
+
+    @Test fun capturePeakIsBoundedAndAvailableEvenWhenNoSpeechWasDetected() {
+        fun encoded(peak: Int?, outcome: String = "SEALED") = FieldJson.encode(
+            record("PRODUCT_VOICE_DIAGNOSTIC").copy(productVoiceDiagnostic =
+                ProductVoiceDiagnostic(outcome, utteranceBytes = 0, peakRms = peak)))
+        for (peak in listOf(0, 640, 32768)) {
+            assertTrue(encoded(peak).contains("\"peakRms\":$peak"))
+        }
+        for (peak in listOf(null, -1, 32769)) assertFalse(encoded(peak).contains("peakRms"))
+        for (stage in listOf("PREPARED", "CLOSED")) assertFalse(encoded(640, stage).contains("peakRms"))
     }
 
     @Test fun productVoiceDiagnosticCannotClaimNormalOutcomeBeforeRequiredCleanup() {

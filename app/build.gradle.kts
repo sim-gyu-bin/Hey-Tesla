@@ -11,8 +11,8 @@ android {
         applicationId = "com.heytesla.app"
         minSdk = 36
         targetSdk = 36
-        versionCode = 107
-        versionName = "1.0.5"
+        versionCode = 108
+        versionName = "1.0.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // sherpa-onnx AAR은 4개 ABI를 담는다. 대상 기기(arm64)만 포함해 APK 증가를 줄인다.
         ndk {
@@ -68,7 +68,9 @@ dependencies {
 
 // Gradle Test worker는 환경변수를 상속한다. 외부 키/오디오 경로는 입력 캐시·보고서에 기록하지 않는다.
 tasks.withType<Test>().configureEach {
-    val externalE2e = listOf("HEY_TESLA_LIVE_KEY_FILE", "HEY_TESLA_E2E_EXTRA_WAV_DIR", "HEY_TESLA_E2E_PYTHON")
+    val realSilero = providers.systemProperty("heytesla.realSileroHostTest").orNull == "true"
+    if (realSilero) systemProperty("heytesla.realSileroHostTest", "true")
+    val externalE2e = realSilero || listOf("HEY_TESLA_LIVE_KEY_FILE", "HEY_TESLA_E2E_EXTRA_WAV_DIR", "HEY_TESLA_E2E_PYTHON")
         .any { !providers.environmentVariable(it).orNull.isNullOrBlank() }
     inputs.property("externalVoiceE2e", externalE2e)
     outputs.doNotCacheIf("음성 Live 검증은 실행마다 실제 외부 응답을 측정") { externalE2e }

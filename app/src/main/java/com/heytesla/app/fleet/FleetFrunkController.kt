@@ -5,6 +5,9 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import com.boltfortesla.teslafleetsdk.TeslaFleetApi
 import com.boltfortesla.teslafleetsdk.handshake.KeyNotPairedException
+import com.boltfortesla.teslafleetsdk.net.SignedMessagesFaultException
+import com.boltfortesla.teslafleetsdk.net.api.vehicle.commands.ErrorResultException
+import com.tesla.generated.universalmessage.UniversalMessage.MessageFault_E as MessageFault
 import com.boltfortesla.teslafleetsdk.net.api.vehicle.commands.VehicleCommands
 import com.boltfortesla.teslafleetsdk.net.api.vehicle.endpoints.VehicleEndpoints
 import com.boltfortesla.teslafleetsdk.net.api.vehicle.endpoints.response.VehicleDataResponse
@@ -159,6 +162,7 @@ internal class FleetFrunkController(
         intent: VehicleCommandIntent,
         config: FleetConfig,
         vin: String,
+        canResync: () -> Boolean = { true },
     ): FleetCommandResult = commandMutex.withLock {
         if (intent != VehicleCommandIntent.FRUNK_OPEN) {
             return@withLock FleetCommandResult.Blocked("UNSUPPORTED_COMMAND")
@@ -248,9 +252,27 @@ internal class FleetFrunkController(
             retryConfig = NO_RETRY,
             clientBuilder = clientBuilder().addInterceptor(observerInterceptor),
         )
-        onUsageChanged(usageMeter.record(FleetUsageKind.COMMAND))
-        val result = commands.actuateTrunk(VehicleCommands.Trunk.FRONT)
-        onMetric(FleetMetric(FleetMetricStep.SIGNED_COMMAND, elapsed(cmdStarted)))
+        suspend fun sendFront(started: Long) = run {
+            currentCoroutineContext().ensureActive()
+            onUsageChanged(usageMeter.record(FleetUsageKind.COMMAND))
+            commands.actuateTrunk(VehicleCommands.Trunk.FRONT).also {
+                onMetric(FleetMetric(FleetMetricStep.SIGNED_COMMAND, elapsed(started)))
+            }
+        }
+
+        var result = sendFront(cmdStarted)
+        // SDK의 recoverSession 이후 명시적 세션 거절만 같은 commands로 한 번 재서명한다.
+        if (result.exceptionOrNull().isResyncFault() && !observedTimeout.get() &&
+            observedHttpStatus.get() == null && isNetworkValidated() && canResync()
+        ) {
+            result = sendFront(nowMs())
+            if (result.exceptionOrNull().isResyncFault()) {
+                synchronized(this@FleetFrunkController) {
+                    fleetApi = null
+                    sessionCacheStore.save(null)
+                }
+            }
+        }
 
         return@withLock result.fold(
             onSuccess = {
@@ -492,12 +514,24 @@ internal class FleetFrunkController(
             return false
         }
 
+        private fun Throwable?.isResyncFault(): Boolean = this is SignedMessagesFaultException && when (fault) {
+            MessageFault.MESSAGEFAULT_ERROR_INCORRECT_EPOCH,
+            MessageFault.MESSAGEFAULT_ERROR_TIME_EXPIRED,
+            MessageFault.MESSAGEFAULT_ERROR_INVALID_TOKEN_OR_COUNTER,
+            MessageFault.MESSAGEFAULT_ERROR_INVALID_SIGNATURE -> true
+            else -> false
+        }
+
         internal fun classifyReason(error: Throwable?): String {
             if (error == null) return "FLEET_UNKNOWN_ERROR"
             if (error.javaClass.simpleName == "VehicleTemporarilyUnavailableException") return "VEHICLE_ASLEEP"
             httpStatusCode(error)?.let { return "FLEET_HTTP_$it" }
             return when (error) {
                 is KeyNotPairedException -> "VIRTUAL_KEY_NOT_PAIRED"
+                is SignedMessagesFaultException -> error.fault.fleetReason()
+                is ErrorResultException.ActionFailureException -> "FLEET_ACTION_FAILED"
+                is ErrorResultException.VehicleSecurityFailureException -> "FLEET_SECURITY_FAILED"
+                is ErrorResultException.InfotainmentFailureException -> "FLEET_INFOTAINMENT_FAILED"
                 is SocketTimeoutException -> "COMMAND_TIMEOUT_UNKNOWN"
                 is IOException -> "FLEET_NETWORK_ERROR"
                 else -> "FLEET_COMMAND_FAILED"

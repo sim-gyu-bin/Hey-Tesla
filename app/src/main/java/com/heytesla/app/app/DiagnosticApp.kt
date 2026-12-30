@@ -1207,9 +1207,15 @@ class DiagnosticRuntime private constructor(
         }
         if (fleetCommandRunning) return
         fleetCommandRunning = true
+        val commandTrial = trialId
         scope.launch {
             try {
-                val result = controller.executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin)
+                val result = controller.executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin) {
+                    val current = state.value
+                    trialId == commandTrial && current.serviceActive && current.serviceEnabled &&
+                        current.proximity.stage == com.heytesla.app.proximity.ProximityStage.NEAR &&
+                        cachedFleetConfig === config && vehicleVinSnapshot() == vin
+                }
                 when (result) {
                     is FleetCommandResult.Acknowledged -> {
                         proximityCoordinator.markCommandCompleted(now())

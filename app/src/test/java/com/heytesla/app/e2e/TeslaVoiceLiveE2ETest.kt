@@ -67,9 +67,9 @@ class TeslaVoiceLiveE2ETest {
     @Test(timeout = 45_000) fun internalGap() = fixture("INTERNAL_GAP", "frunk_internal_gap", true,
         guards = setOf(Guard.INTERNAL_GAP))
     @Test(timeout = 45_000) fun trailingNoise() = fixture("TRAILING_NOISE", "frunk_trailing_noise", true,
-        guards = tail)
+        guards = setOf(Guard.INTERNAL_GAP))
     @Test(timeout = 45_000) fun trailingCancel() = fixture("TRAILING_CANCEL", "frunk_trailing_cancel", false,
-        guards = tail, cancelSuffix = true)
+        guards = setOf(Guard.INTERNAL_GAP), cancelSuffix = true)
     @Test(timeout = 45_000) fun negativeTrunk() = fixture("NEGATIVE_TRUNK", "negative_trunk", false)
     @Test(timeout = 45_000) fun negativeDontOpen() = fixture("NEGATIVE_DONT_OPEN", "negative_dont_open", false)
     @Test(timeout = 45_000) fun offlineGuardNoLocalDecode() = fixture("OFFLINE_GUARD", "frunk_internal_gap", false,
@@ -79,27 +79,51 @@ class TeslaVoiceLiveE2ETest {
         for (name in fixtures.keys) check(resource("$name.wav").use(::pcm).size in 32_000..160_000)
     }
 
+    private fun checkGuard(vad: ProductVad, name: String, audio: ByteArray, expected: Set<Guard?>) {
+        val buffer = ProductUtteranceBuffer(vad)
+        try {
+            for (offset in audio.indices step ProductUtteranceBuffer.CHUNK_BYTES) {
+                val count = minOf(ProductUtteranceBuffer.CHUNK_BYTES, audio.size - offset)
+                if (buffer.append(audio, count, (offset + count) / 32L, offset) ==
+                    ProductUtteranceBuffer.Status.OBSERVED
+                ) break
+            }
+            check(buffer.status == ProductUtteranceBuffer.Status.OBSERVED) { "$name ${buffer.status}" }
+            val verified = buffer.verify()
+            check(buffer.guardReason in expected && verified == (buffer.guardReason == null)) {
+                "$name guard=${buffer.guardReason} verified=$verified"
+            }
+            if (!verified) check(buffer.pcm == null && !buffer.verifiedBy(vad))
+            println("VOICE_FIXTURE $name guard=${buffer.guardReason?.name ?: "NONE"} PASS")
+        } finally {
+            buffer.clear()
+            audio.fill(0)
+        }
+    }
+
     @Test(timeout = 45_000) fun bundledGuardStatesWithRealSilero() {
         assumeTrue("호스트 Silero 미설정", hostVadRequested())
         HostSilero().use { vad ->
             for ((name, expected) in fixtures) {
+                checkGuard(vad, name, resource("$name.wav").use(::pcm), expected)
+            }
+        }
+    }
+
+    @Test(timeout = 45_000) fun noiseAndCancellationAfterPrimaryEndpointStillBlockLocalDecode() {
+        assumeTrue("호스트 Silero 미설정", hostVadRequested())
+        HostSilero().use { vad ->
+            for (name in listOf("frunk_trailing_noise", "frunk_trailing_cancel")) {
+                // 0.30에서는 원본의 두 번째 소리가 1차 구간 안에 들어간다.
+                // 두 소리 사이의 무음만 늘려 endpoint 직후의 차단도 독립 검증한다.
                 val audio = resource("$name.wav").use(::pcm)
-                val buffer = ProductUtteranceBuffer(vad)
-                try {
-                    for (offset in audio.indices step ProductUtteranceBuffer.CHUNK_BYTES) {
-                        val count = minOf(ProductUtteranceBuffer.CHUNK_BYTES, audio.size - offset)
-                        if (buffer.append(audio, count, (offset + count) / 32L, offset) ==
-                            ProductUtteranceBuffer.Status.OBSERVED
-                        ) break
-                    }
-                    check(buffer.status == ProductUtteranceBuffer.Status.OBSERVED) { name }
-                    val verified = buffer.verify()
-                    check(buffer.guardReason in expected && verified == (buffer.guardReason == null)) { name }
-                    println("VOICE_FIXTURE $name guard=${buffer.guardReason?.name ?: "NONE"} PASS")
-                } finally {
-                    buffer.clear()
-                    audio.fill(0)
-                }
+                val split = 1_500 * 32
+                val pause = 160 * 32
+                val delayed = ByteArray(audio.size + pause)
+                audio.copyInto(delayed, endIndex = split)
+                audio.copyInto(delayed, destinationOffset = split + pause, startIndex = split)
+                audio.fill(0)
+                checkGuard(vad, "${name}_delayed", delayed, tail)
             }
         }
     }
@@ -470,12 +494,13 @@ class TeslaVoiceLiveE2ETest {
         val fixtures: Map<String, Set<Guard?>> = mapOf(
             "frunk_clean" to setOf(null),
             "frunk_internal_gap" to setOf(Guard.INTERNAL_GAP),
-            "frunk_trailing_noise" to tail,
-            "frunk_trailing_cancel" to tail,
+            "frunk_trailing_noise" to setOf(Guard.INTERNAL_GAP),
+            "frunk_trailing_cancel" to setOf(Guard.INTERNAL_GAP),
             "negative_trunk" to setOf(null),
             "negative_dont_open" to setOf(null),
         )
-        fun hostVadRequested() = !System.getenv("HEY_TESLA_E2E_PYTHON").isNullOrBlank() || keyFile()?.isFile == true
+        fun hostVadRequested() = java.lang.Boolean.getBoolean("heytesla.realSileroHostTest") ||
+            !System.getenv("HEY_TESLA_E2E_PYTHON").isNullOrBlank() || keyFile()?.isFile == true
         fun millis() = System.nanoTime() / 1_000_000L
         fun keyFile() = System.getenv("HEY_TESLA_LIVE_KEY_FILE")?.takeIf(String::isNotBlank)?.let(::File)
         fun resource(name: String): InputStream = checkNotNull(TeslaVoiceLiveE2ETest::class.java
