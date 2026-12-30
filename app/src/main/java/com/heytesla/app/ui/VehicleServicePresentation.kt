@@ -90,6 +90,9 @@ internal fun vehicleServicePresentation(state: DiagnosticState): VehicleServiceP
         return status(VehicleServiceStatus.STOPPING, "음성 중지 중 · 오디오 해제 확인 중")
     }
     if (!state.serviceActive) {
+        if (state.serviceStopReason == "PROXIMITY_FGS_START_DENIED") {
+            return status(VehicleServiceStatus.FAILED, "대기 서비스 시작 제한 · 앱에서 서비스를 껐다가 다시 켜 주세요")
+        }
         return status(
             if (state.serviceStopReason != null) VehicleServiceStatus.FAILED else VehicleServiceStatus.STOPPED,
             "서비스 실행 안 됨 · 설정 확인 후 다시 켜 주세요",

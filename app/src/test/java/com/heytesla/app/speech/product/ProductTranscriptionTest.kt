@@ -97,6 +97,7 @@ internal class SyntheticVoiceTurn(
     phrases: SpeechCommandPhraseSet = SpeechCommandPhrases,
     @Volatile var stopped: Boolean = false,
     private val models: ProductVoiceModels? = null,
+    private val speechAtEnd: Boolean = false,
 ) : ProductVad {
     private var primary = 0
     private var secondary = 0
@@ -133,6 +134,7 @@ internal class SyntheticVoiceTurn(
     private var guard: ProductVoiceGuardReason? = null
     override fun secondary(window: FloatArray): Boolean {
         secondary++
+        if (speechAtEnd && secondary >= 31) return true
         return when (guard) {
             ProductVoiceGuardReason.SECONDARY_NO_SPEECH -> false
             ProductVoiceGuardReason.SECONDARY_MULTIPLE_REGIONS -> secondary in 5..12 || secondary in 19..24
@@ -333,6 +335,47 @@ class ProductTranscriptionTest {
                 if (mode in listOf("timeout", "error", "wrong-id")) assertTrue(t.fullAudioMatches())
                 else assertEquals(0, t.socket.commits)
             }
+        }
+    }
+
+    private fun fillTail(turn: SyntheticVoiceTurn, level: Int): ByteArray {
+        val pcm = checkNotNull(turn.buffer.pcm)
+        for (i in (2112 - 60) * 32 until 2112 * 32 step 2) {
+            val sample = if (i % 4 == 0) level else -level
+            pcm[i] = sample.toByte()
+            pcm[i + 1] = (sample shr 8).toByte()
+        }
+        return pcm
+    }
+
+    @Test fun weakNonSpeechAtEndAllowsOnlyFullLiveAndPreservesNegativeSuffix() = runBlocking {
+        for (level in listOf(200, 400, 700, 800, 999)) {
+            val reply = if (level == 700) "프렁크 열어줘 아니" else "프렁크 열어줘"
+            val turn = SyntheticVoiceTurn(SyntheticLiveSocket(reply))
+            turn.capture(this, ProductVoiceGuardReason.INTERNAL_GAP)
+            val pcm = fillTail(turn, level)
+            val review = turn.review() as ProductTranscription.Review.FullLive
+            assertEquals(reply, review.result.text)
+            assertEquals(2112 * 48, turn.socket.audio.size())
+            assertEquals(1, turn.socket.commits)
+            assertEquals(VoiceEngine.OPENAI_LIVE, turn.route.engine)
+            assertNull(turn.route.fallback)
+            assertFalse(turn.buffer.verifiedBy(turn))
+            assertEquals(0, turn.localCalls)
+            assertTrue(pcm.all { it == 0.toByte() })
+        }
+    }
+
+    @Test fun strongTailOrQuietSpeechCannotBeCommittedOrDecodedLocally() = runBlocking {
+        for ((level, speech) in listOf(1000 to false, 500 to true)) {
+            val turn = SyntheticVoiceTurn(speechAtEnd = speech)
+            turn.capture(this, ProductVoiceGuardReason.INTERNAL_GAP)
+            val pcm = fillTail(turn, level)
+            assertEquals(ProductTranscription.Review.Rejected, turn.review())
+            assertEquals(VoiceFallback.TAIL_ACTIVE, turn.route.fallback)
+            assertEquals(0, turn.socket.commits)
+            assertEquals(0, turn.localCalls)
+            assertTrue(pcm.all { it == 0.toByte() })
         }
     }
 

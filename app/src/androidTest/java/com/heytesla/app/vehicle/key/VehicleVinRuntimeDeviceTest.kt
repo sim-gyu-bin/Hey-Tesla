@@ -41,7 +41,8 @@ class VehicleVinRuntimeDeviceTest {
     @Test
     fun explicitActivationSupersedesOldUserExit() {
         val activation = fixture("service-user-exit").activation
-        val userExit = android.app.ApplicationExitInfo.REASON_USER_REQUESTED
+        val userExit = android.app.ApplicationExitInfo.REASON_USER_STOPPED
+        assertFalse(serviceActivationRequiresExplicitStart(android.app.ApplicationExitInfo.REASON_USER_REQUESTED, 1L, 0L))
         assertTrue(serviceActivationRequiresExplicitStart(userExit, 1L, activation.lastUserEnabledWallMs()))
         assertTrue(activation.setEnabled(true))
         val startedAt = activation.lastUserEnabledWallMs()

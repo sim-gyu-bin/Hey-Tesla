@@ -16,6 +16,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.util.Base64
 import javax.crypto.KeyGenerator
 
 class FleetOAuthClientTest {
@@ -44,7 +45,8 @@ class FleetOAuthClientTest {
         server.shutdown()
     }
 
-    private fun newClient() = FleetOAuthClient(
+    private fun newClient(onRefreshedScopes: (List<String>) -> Unit = {}) = FleetOAuthClient(
+        onRefreshedScopes = onRefreshedScopes,
         tokenStore = tokenStore,
         httpClient = OkHttpClient(),
         wallClockMs = { wallClock },
@@ -52,11 +54,61 @@ class FleetOAuthClientTest {
         fleetBaseUrlOverride = server.url("").toString().trimEnd('/'),
     )
 
+    private fun syntheticJwt(payload: String): String {
+        fun encode(text: String) = Base64.getUrlEncoder().withoutPadding().encodeToString(text.toByteArray())
+        return "${encode("""{"alg":"RS256"}""")}.${encode(payload)}.${encode("fixture")}"
+    }
+
+    @Test
+    fun diagnosticScopesOnlyIncludeRecognizedClaimsWithoutDuplicatesOrTokenText() {
+        val token = syntheticJwt(
+            """{"scp":["vehicle_device_data","vehicle_location",false,"private",null,"vehicle_cmds",
+            "vehicle_location",{"value":"user_data"}],"scope":"energy_cmds","sub":"openid","email":"offline_access","aud":"energy_device_data"}""",
+        )
+        val valid = FleetTokenResult.Valid(token, refreshed = true)
+        assertEquals(listOf("vehicle_device_data", "vehicle_location", "vehicle_cmds"), valid.grantedScopes)
+        assertTrue(!valid.toString().contains(token))
+        assertEquals(
+            listOf("openid", "offline_access", "user_data", "vehicle_charging_cmds", "energy_device_data", "energy_cmds"),
+            extractGrantedScopes(syntheticJwt("""{"scope":"openid  offline_access user_data vehicle_charging_cmds energy_device_data energy_cmds other"}""")),
+        )
+    }
+
+    @Test
+    fun opaqueMalformedAndMissingScopeClaimsAreUnconfirmed() {
+        for (token in listOf("", "opaque", "x.!.y", "x.a.y", syntheticJwt("{"), syntheticJwt("{}") + ".extra",
+            syntheticJwt("""{"sub":"vehicle_location","scp":false,"scope":["openid"]}"""),
+            syntheticJwt("""{"scp":["vehicle_location.extra","VEHICLE_CMDS","openid "] }"""),
+            syntheticJwt("""{"scp":["openid"]} trailing"""))) {
+            assertTrue(extractGrantedScopes(token).isEmpty())
+        }
+    }
+
+    @Test
+    fun rotationPublishesOnlyNewGrantsAndClearsThemWhenRefreshIsRevoked() = runBlocking {
+        val received = mutableListOf<List<String>>()
+        val client = newClient { received.add(it) }
+        val previous = syntheticJwt("""{"scp":["vehicle_device_data"]}""")
+        tokenStore.save(FleetTokens(previous, "ref-old", wallClock + 3_600_000L))
+        val restored = client.validAccessToken(config) as FleetTokenResult.Valid
+        assertEquals(listOf("vehicle_device_data"), restored.grantedScopes)
+        val rotated = syntheticJwt("""{"scp":["vehicle_location","unknown"]}""")
+        server.enqueue(MockResponse().setBody("""{"access_token":"$rotated","refresh_token":"rotated","expires_in":3600}"""))
+        client.validAccessToken(config, forceRefresh = true)
+        assertEquals(listOf(listOf("vehicle_location")), received)
+        server.enqueue(MockResponse().setResponseCode(401))
+        client.validAccessToken(config, forceRefresh = true)
+        assertTrue(received.last().isEmpty())
+    }
+
     @Test
     fun pkceAuthorizeAndCodeExchangePersistsTokensAndRejectsWrongState() = runBlocking {
         val client = newClient()
         val authUrl = client.createAuthorizationUrl(config).toHttpUrl()
         assertEquals("code", authUrl.queryParameter("response_type"))
+        assertEquals("true", authUrl.queryParameter("prompt_missing_scopes"))
+        assertEquals("true", authUrl.queryParameter("require_requested_scopes"))
+        assertEquals("openid offline_access vehicle_device_data vehicle_location vehicle_cmds", authUrl.queryParameter("scope"))
         assertEquals("S256", authUrl.queryParameter("code_challenge_method"))
         assertNotNull(authUrl.queryParameter("code_challenge"))
         val state = requireNotNull(authUrl.queryParameter("state"))
@@ -99,6 +151,20 @@ class FleetOAuthClientTest {
     }
 
     @Test
+    fun overlappingUnauthorizedReadsReuseRotationAndStaleFailureCannotClearNewToken() = runBlocking {
+        val client = newClient()
+        tokenStore.save(FleetTokens("old", "original", wallClock + 3_600_000L))
+        server.enqueue(MockResponse().setBody("""{"access_token":"new","refresh_token":"next","expires_in":3600}"""))
+        val results = List(2) {
+            async { client.validAccessToken(config, forceRefresh = true, rejectedAccessToken = "old") }
+        }.awaitAll()
+        assertEquals(1, server.requestCount)
+        assertTrue(results.all { it is FleetTokenResult.Valid && it.accessToken == "new" })
+        client.clearSession("old")
+        assertTrue(tokenStore.read()?.refreshToken == "next")
+    }
+
+    @Test
     fun invalidGrantClearsTokensFailClosed() = runBlocking {
         val client = newClient()
         tokenStore.save(FleetTokens("acc-old", "ref-revoked", wallClock + 5 * 60_000L))
@@ -118,7 +184,11 @@ class FleetOAuthClientTest {
         val res = client.registerPartnerDomain(config)
         assertEquals(PartnerRegistrationResult.Registered, res)
         val first = server.takeRequest()
-        assertTrue(first.body.readUtf8().contains("grant_type=client_credentials"))
+        val form = first.body.readUtf8().split('&').associate {
+            it.substringBefore('=') to java.net.URLDecoder.decode(it.substringAfter('='), "UTF-8")
+        }
+        assertEquals("client_credentials", form["grant_type"])
+        assertEquals("openid vehicle_device_data vehicle_location vehicle_cmds", form["scope"])
         val second = server.takeRequest()
         assertEquals("/api/1/partner_accounts", second.path)
         assertEquals("Bearer partner-tok", second.getHeader("Authorization"))

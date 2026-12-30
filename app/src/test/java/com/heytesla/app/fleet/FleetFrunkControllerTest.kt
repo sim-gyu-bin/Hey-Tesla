@@ -1,13 +1,19 @@
 package com.heytesla.app.fleet
 
 import com.boltfortesla.teslafleetsdk.TeslaFleetApi
+import com.boltfortesla.teslafleetsdk.net.api.vehicle.commands.UnrecoverableHttpException
+import com.boltfortesla.teslafleetsdk.net.api.vehicle.commands.VehicleTemporarilyUnavailableException
 import com.google.protobuf.ByteString
 import com.tesla.generated.signatures.Signatures
 import com.tesla.generated.universalmessage.UniversalMessage
 import com.tesla.generated.vcsec.Vcsec
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -21,6 +27,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import retrofit2.Response
 import java.io.ByteArrayOutputStream
 import java.math.BigInteger
 import java.security.KeyPair
@@ -95,6 +102,8 @@ class FleetFrunkControllerTest {
             .retryOnConnectionFailure(false)
             .build(),
         metrics: MutableList<FleetMetric> = mutableListOf(),
+        usage: FleetUsageMeter = FleetUsageMeter(),
+        onUsageChanged: (FleetUsageSnapshot) -> Unit = {},
     ): FleetFrunkController {
         val oauth = FleetOAuthClient(
             tokenStore = tokenStore,
@@ -113,7 +122,247 @@ class FleetFrunkControllerTest {
             sharedHttpClient = httpClient,
             baseUrlInterceptor = redirectInterceptor(),
             wakePollDelaysMs = listOf(10L, 10L),
+            usageMeter = usage,
+            onUsageChanged = onUsageChanged,
         )
+    }
+
+    @Test
+    fun fleetClientAllowsVehicleTimeoutButDoesNotRetryTransportFailures() {
+        val client = FleetFrunkController.defaultHttpClient()
+        assertEquals(10_000, client.connectTimeoutMillis)
+        assertEquals(10_000, client.writeTimeoutMillis)
+        assertEquals(20_000, client.readTimeoutMillis)
+        assertEquals(30_000, client.callTimeoutMillis)
+        assertTrue(!client.retryOnConnectionFailure)
+    }
+
+    private fun refreshedToken() = MockResponse().setBody(
+        """{"access_token":"rotated","refresh_token":"next","expires_in":3600}""",
+    )
+
+    @Test
+    fun firstRead401RefreshesOnceAndSignsOnlyWithNewToken() = runBlocking {
+        var reads = 0
+        var refreshes = 0
+        var frunks = 0
+        val usage = FleetUsageMeter()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path == "/oauth2/v3/token" -> { refreshes++; refreshedToken() }
+                    path.contains("/vehicle_data") && ++reads == 1 -> MockResponse().setResponseCode(401)
+                    request.getHeader("Authorization") != "Bearer rotated" -> MockResponse().setResponseCode(401)
+                    path.contains("/vehicle_data") -> MockResponse().setBody(vehicleDataJson("P", "0", 0))
+                    path.endsWith("/fleet_status") -> fleetStatusResponse()
+                    path.endsWith("/signed_command") -> handleSignedCommand(request, {}, { frunks++ })
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        val controller = newController(usage = usage)
+        val result = controller.executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin)
+        assertTrue(result is FleetCommandResult.Acknowledged)
+        assertEquals(1, refreshes)
+        assertEquals(2, reads)
+        assertEquals(1, frunks)
+        assertEquals(2, usage.snapshot().dataCount)
+        assertEquals(1, usage.snapshot().commandCount)
+        assertEquals(0.005, usage.snapshot().estimatedUsd, 1e-9)
+    }
+
+    @Test
+    fun repeatedRead401ClearsTokensAndStopsBeforeCommand() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(refreshedToken())
+        server.enqueue(MockResponse().setResponseCode(401))
+        val controller = newController()
+        val result = controller.executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin)
+        assertTrue(result is FleetCommandResult.Failed && result.authInvalid)
+        assertEquals("AUTH_RELOGIN_REQUIRED", result.diagnostic.reason)
+        assertTrue(tokenStore.read() == null)
+        assertEquals(3, server.requestCount)
+        assertTrue(server.takeRequest().path.orEmpty().contains("/vehicle_data"))
+        assertEquals("/oauth2/v3/token", server.takeRequest().path)
+        assertTrue(server.takeRequest().path.orEmpty().contains("/vehicle_data"))
+    }
+
+    @Test
+    fun diagnosticReadRefreshesButDoesNotWakeAndFailedRefreshRequiresLogin() = runBlocking {
+        val controller = newController()
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(refreshedToken())
+        server.enqueue(asleep())
+        assertEquals("FLEET_HTTP_408", controller.queryVehicleState(config, vin).exceptionOrNull()?.message)
+        assertEquals(3, server.requestCount)
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":"invalid_grant"}"""))
+        assertEquals("AUTH_RELOGIN_REQUIRED", controller.queryVehicleState(config, vin).exceptionOrNull()?.message)
+        assertTrue(tokenStore.read() == null)
+        assertEquals(5, server.requestCount)
+    }
+
+    @Test
+    fun preflightRefreshesReadOnlyAndDoesNotRetryForbiddenOrWake() = runBlocking {
+        val controller = newController()
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(refreshedToken())
+        server.enqueue(asleep())
+        server.enqueue(MockResponse().setResponseCode(403))
+        assertTrue(controller.prepareSession(config, vin) is FleetTokenResult.ReloginRequired)
+        assertEquals(4, server.requestCount)
+        assertTrue(server.takeRequest().path.orEmpty().contains("/vehicle_data"))
+        assertEquals("/oauth2/v3/token", server.takeRequest().path)
+        assertTrue(server.takeRequest().path.orEmpty().contains("/vehicle_data"))
+        assertTrue(server.takeRequest().path.orEmpty().endsWith("/wake_up"))
+    }
+
+    @Test
+    fun read403NeverRefreshesOrSendsCommand() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(403))
+        val result = newController().executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin)
+        assertEquals("AUTH_RELOGIN_REQUIRED", result.diagnostic.reason)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun transientRefreshFailureRetainsSessionWithoutCommand() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(MockResponse().setResponseCode(503))
+        val result = newController().executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin)
+        assertEquals("TOKEN_HTTP_503", result.diagnostic.reason)
+        assertTrue(tokenStore.read() != null)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun wakePoll401RetriesOnlyTheReadAndCannotRefreshTwice() = runBlocking {
+        val usage = FleetUsageMeter()
+        server.enqueue(asleep())
+        server.enqueue(waking())
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(refreshedToken())
+        server.enqueue(asleep())
+        server.enqueue(MockResponse().setResponseCode(401))
+        val result = newController(usage = usage).executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin)
+        assertEquals("AUTH_RELOGIN_REQUIRED", result.diagnostic.reason)
+        assertEquals(6, server.requestCount)
+        assertEquals(4, usage.snapshot().dataCount)
+        assertEquals(1, usage.snapshot().wakeCount)
+        assertEquals(0, usage.snapshot().commandCount)
+        assertTrue(tokenStore.read() == null)
+    }
+
+    @Test
+    fun reachingCapOnPrepareReadDoesNotSpendWakeOrCooldownBeforeActualCommand() = runBlocking {
+        var reads = 0
+        var wakes = 0
+        var commands = 0
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when {
+                request.path.orEmpty().contains("/vehicle_data") ->
+                    if (++reads <= 2) asleep() else MockResponse().setBody(vehicleDataJson("P", "0", 0))
+                request.path.orEmpty().endsWith("/wake_up") -> { wakes++; waking() }
+                request.path.orEmpty().endsWith("/fleet_status") -> fleetStatusResponse()
+                request.path.orEmpty().endsWith("/signed_command") -> handleSignedCommand(request, {}, { commands++ })
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        val meter = FleetUsageMeter()
+        repeat(424) { meter.record(FleetUsageKind.WAKE) }
+        repeat(9) { meter.record(FleetUsageKind.DATA) }
+        val updates = mutableListOf<FleetUsageSnapshot>()
+        val controller = newController(usage = meter, onUsageChanged = { updates += it })
+        controller.prepareSession(config, vin)
+        assertTrue(updates.single().proactiveWakePaused)
+        assertEquals(8.50, updates.single().estimatedUsd, 1e-9)
+        assertEquals(0, wakes)
+        assertEquals(1, server.requestCount)
+        val result = controller.executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin)
+        assertTrue(result is FleetCommandResult.Acknowledged)
+        assertEquals(1, wakes)
+        assertEquals(1, commands)
+        assertEquals(5, updates.size)
+        assertEquals(8.525, updates.last().estimatedUsd, 1e-9)
+    }
+
+    @Test
+    fun signed401CannotTriggerRefreshOrSecondTransmission() = runBlocking {
+        var signed = 0
+        var refreshes = 0
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when {
+                request.path.orEmpty().contains("/vehicle_data") -> MockResponse().setBody(vehicleDataJson("P", "0", 0))
+                request.path.orEmpty().endsWith("/fleet_status") -> fleetStatusResponse()
+                request.path.orEmpty().endsWith("/signed_command") -> {
+                    signed++
+                    MockResponse().setResponseCode(401)
+                }
+                request.path.orEmpty() == "/oauth2/v3/token" -> { refreshes++; refreshedToken() }
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        val result = newController().executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin)
+        assertEquals("AUTH_RELOGIN_REQUIRED", result.diagnostic.reason)
+        assertEquals(1, signed)
+        assertEquals(0, refreshes)
+    }
+
+    @Test
+    fun sdkHttpSubclassAndWrappedCauseKeepStatusWithoutExposingResponse() {
+        for (status in listOf(401, 403, 408, 503)) {
+            val error = UnrecoverableHttpException(Response.error<Unit>(status, "private body".toResponseBody()))
+            assertEquals("FLEET_HTTP_$status", FleetFrunkController.classifyReason(error))
+            assertEquals("FLEET_HTTP_$status", FleetFrunkController.classifyReason(IllegalStateException(error)))
+        }
+        assertEquals("VEHICLE_ASLEEP", FleetFrunkController.classifyReason(VehicleTemporarilyUnavailableException()))
+    }
+
+    @Test
+    fun diagnostic408DoesNotWakeOrRetry() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(408).setBody("""{"error":"vehicle unavailable"}"""))
+        val result = newController().queryVehicleState(config, vin)
+        assertEquals("FLEET_HTTP_408", result.exceptionOrNull()?.message)
+        assertEquals(1, server.requestCount)
+        assertTrue(server.takeRequest().path.orEmpty().contains("/vehicle_data"))
+    }
+
+    @Test
+    fun missingDriveStateIsReportedByQueryAndBlocksBeforeAnySignedCommand() = runBlocking {
+        val body = JSONObject(vehicleDataJson(null, null, 0)).apply {
+            getJSONObject("response").remove("drive_state")
+        }.toString()
+        repeat(2) { server.enqueue(MockResponse().setBody(body)) }
+        val controller = newController()
+        val query = controller.queryVehicleState(config, vin).getOrThrow()
+        assertEquals(false, query.driveStatePresent)
+        assertEquals(null, query.shiftState)
+        assertEquals(false, query.speedPresent)
+        assertEquals("online", query.onlineState)
+        assertEquals(true, query.locked)
+        val result = controller.executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin)
+        assertTrue(result is FleetCommandResult.Blocked)
+        assertEquals("DRIVE_STATE_UNAVAILABLE", result.diagnostic.reason)
+        assertEquals(false, result.diagnostic.snapshot?.driveStatePresent)
+        assertEquals(false, result.diagnostic.snapshot?.frontTrunkOpen)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun failedSignedRequestKeepsOnlyItsOwnPreCommandSnapshot() = runBlocking {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when {
+                request.path.orEmpty().contains("/vehicle_data") -> MockResponse().setBody(vehicleDataJson("P", "0", 0))
+                request.path.orEmpty().endsWith("/fleet_status") -> fleetStatusResponse()
+                else -> MockResponse().setResponseCode(403).setBody("private response")
+            }
+        }
+        val result = newController().executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin)
+        assertTrue(result is FleetCommandResult.Failed)
+        assertEquals("AUTH_RELOGIN_REQUIRED", result.diagnostic.reason)
+        assertEquals("P", result.diagnostic.snapshot?.shiftState)
+        assertEquals(true, result.diagnostic.snapshot?.speedPresent)
     }
 
     @Test
@@ -130,6 +379,9 @@ class FleetFrunkControllerTest {
         val controller = newController(metrics = metrics)
         val first = controller.executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin)
         assertTrue("Expected Acknowledged, got $first", first is FleetCommandResult.Acknowledged)
+        assertEquals(null, first.diagnostic.reason)
+        assertEquals("P", first.diagnostic.snapshot?.shiftState)
+        assertEquals(true, first.diagnostic.snapshot?.driveStatePresent)
         assertEquals(1, handshakes)
         assertEquals(1, signedFrunks)
         assertTrue(metrics.any { it.step == FleetMetricStep.VEHICLE_DATA })
@@ -163,15 +415,152 @@ class FleetFrunkControllerTest {
                 onFrunkCommand = { signedCalls++ },
             )
             val res = newController().executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin)
-            assertEquals(FleetCommandResult.Blocked(expectedReason), res)
+            assertTrue(res is FleetCommandResult.Blocked)
+            assertEquals(expectedReason, res.diagnostic.reason)
+            val snapshot = requireNotNull(res.diagnostic.snapshot)
+            assertTrue(snapshot.driveStatePresent)
+            assertEquals(shift, snapshot.shiftState)
+            assertEquals(speed != null, snapshot.speedPresent)
+            assertEquals(ft != 0, snapshot.frontTrunkOpen)
         }
         assertEquals(0, signedCalls)
 
         online = false
-        assertEquals(
-            FleetCommandResult.Blocked("NETWORK_OFFLINE"),
-            newController().executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin),
-        )
+        val offline = newController().executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin)
+        assertTrue(offline is FleetCommandResult.Blocked)
+        assertEquals("NETWORK_OFFLINE", offline.diagnostic.reason)
+        assertEquals(null, offline.diagnostic.snapshot)
+    }
+
+    private fun asleep() = MockResponse().setResponseCode(408).setBody("""{"error":"vehicle unavailable"}""")
+
+    private fun waking() = MockResponse().setBody(
+        """{"response":{"id":1,"vehicle_id":1,"vin":"$vin","state":"online","access_type":"OWNER","granular_access":{"hide_private":false},"id_s":"1","in_service":false,"calendar_enabled":false}}""",
+    )
+
+    @Test
+    fun prepareOnlyWakesOnceAndNeverPollsOrSigns() = runBlocking {
+        val metrics = mutableListOf<FleetMetric>()
+        val controller = newController(metrics = metrics)
+        server.enqueue(asleep())
+        server.enqueue(waking())
+        assertTrue(controller.prepareSession(config, vin) is FleetTokenResult.Valid)
+        assertEquals(2, server.requestCount)
+        assertTrue(server.takeRequest().path.orEmpty().contains("/vehicle_data"))
+        assertTrue(server.takeRequest().path.orEmpty().endsWith("/wake_up"))
+        assertEquals(listOf(FleetMetricStep.VEHICLE_DATA, FleetMetricStep.WAKE_UP), metrics.map { it.step })
+        now += 30_000L
+        server.enqueue(asleep())
+        val blocked = controller.executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin)
+        assertEquals("WAKE_COOLDOWN_ACTIVE", blocked.diagnostic.reason)
+        assertEquals(3, server.requestCount)
+        now += 270_000L
+        server.enqueue(asleep())
+        server.enqueue(waking())
+        controller.prepareSession(config, vin)
+        assertEquals(2, metrics.count { it.step == FleetMetricStep.WAKE_UP })
+        assertEquals(5, server.requestCount)
+    }
+
+    @Test
+    fun commandJoinsPreWakeAndChecksFreshParkBeforeSendingExactlyOnce() = runBlocking {
+        var reads = 0
+        var wakes = 0
+        var frunks = 0
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when {
+                request.path.orEmpty().contains("/vehicle_data") ->
+                    if (++reads <= 2) asleep() else MockResponse().setBody(vehicleDataJson("P", "0", 0))
+                request.path.orEmpty().endsWith("/wake_up") -> { wakes++; waking() }
+                request.path.orEmpty().endsWith("/fleet_status") -> fleetStatusResponse()
+                request.path.orEmpty().endsWith("/signed_command") -> handleSignedCommand(request, {}, { frunks++ })
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        val controller = newController()
+        controller.prepareSession(config, vin)
+        now += 29_999L
+        val result = controller.executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin)
+        assertTrue(result is FleetCommandResult.Acknowledged)
+        assertEquals(3, reads)
+        assertEquals(1, wakes)
+        assertEquals(1, frunks)
+    }
+
+    @Test
+    fun pendingWakeHttpResponseDoesNotBlockCommandPollingOrBypassFreshFt() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val release = java.util.concurrent.CountDownLatch(1)
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        val wakes = java.util.concurrent.atomic.AtomicInteger()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when {
+                request.path.orEmpty().contains("/vehicle_data") ->
+                    if (reads.incrementAndGet() <= 2) asleep() else MockResponse().setBody(vehicleDataJson("P", "0", 1))
+                request.path.orEmpty().endsWith("/wake_up") -> {
+                    wakes.incrementAndGet()
+                    entered.complete(Unit)
+                    release.await(5, TimeUnit.SECONDS)
+                    waking()
+                }
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        val controller = newController(httpClient = OkHttpClient.Builder().readTimeout(6, TimeUnit.SECONDS).build())
+        val pending = async { controller.prepareSession(config, vin) }
+        try {
+            withTimeout(3000) {
+                entered.await()
+                val result = controller.executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin)
+                assertEquals("FRUNK_ALREADY_OPEN", result.diagnostic.reason)
+                assertEquals(1, wakes.get())
+                assertEquals(3, reads.get())
+                assertTrue(!pending.isCompleted)
+            }
+        } finally {
+            release.countDown()
+        }
+        assertTrue(pending.await() is FleetTokenResult.Valid)
+    }
+
+    @Test
+    fun onlinePreparationDoesNotWakeAndItsParkSnapshotCannotAuthorizeLaterDrive() = runBlocking {
+        val controller = newController()
+        server.enqueue(MockResponse().setBody(vehicleDataJson("P", "0", 0)))
+        controller.prepareSession(config, vin)
+        assertEquals(1, server.requestCount)
+        assertTrue(server.takeRequest().path.orEmpty().contains("/vehicle_data"))
+        server.enqueue(MockResponse().setBody(vehicleDataJson("D", "0", 0)))
+        val result = controller.executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin)
+        assertEquals("GEAR_NOT_PARK", result.diagnostic.reason)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun missingVehicleStateCannotAuthorizeAfterPreflight() = runBlocking {
+        val body = JSONObject(vehicleDataJson("P", "0", 0)).apply {
+            getJSONObject("response").remove("vehicle_state")
+        }
+        server.enqueue(MockResponse().setBody(body.toString()))
+        val result = newController().executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin)
+        assertEquals("VEHICLE_STATE_UNAVAILABLE", result.diagnostic.reason)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun noWakeForMissingVinOfflineExpiredLeaseOrGenericServiceFailure() = runBlocking {
+        val controller = newController()
+        controller.prepareSession(config)
+        online = false
+        controller.prepareSession(config, vin)
+        online = true
+        assertEquals(0, server.requestCount)
+        server.enqueue(asleep())
+        controller.prepareSession(config, vin) { server.requestCount == 0 }
+        server.enqueue(MockResponse().setResponseCode(503))
+        controller.prepareSession(config, vin)
+        assertEquals(2, server.requestCount)
+        repeat(2) { assertTrue(server.takeRequest().path.orEmpty().contains("/vehicle_data")) }
     }
 
     @Test
@@ -193,7 +582,7 @@ class FleetFrunkControllerTest {
                     }
                     path.endsWith("/wake_up") -> {
                         wakes++
-                        MockResponse().setResponseCode(200).setBody("""{"response":{"id":1,"vehicle_id":1,"vin":"$vin","state":"online","access_type":"OWNER","granular_access":{"hide_private":false},"id_s":"1","in_service":false,"calendar_enabled":false}}""")
+                        waking()
                     }
                     path.endsWith("/fleet_status") -> fleetStatusResponse()
                     path.endsWith("/signed_command") -> handleSignedCommand(request, {}, { frunkCalls++ })
@@ -211,7 +600,9 @@ class FleetFrunkControllerTest {
         // 5분 쿨다운 내 재차 408 시 wake_up 재호출 금지
         now += 60_000L
         val second = controller.executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin)
-        assertEquals(FleetCommandResult.Blocked("WAKE_COOLDOWN_ACTIVE"), second)
+        assertTrue(second is FleetCommandResult.Blocked)
+        assertEquals("WAKE_COOLDOWN_ACTIVE", second.diagnostic.reason)
+        assertEquals(null, second.diagnostic.snapshot)
         assertEquals(1, wakes)
     }
 
@@ -243,6 +634,8 @@ class FleetFrunkControllerTest {
 
         val result = newController().executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin)
         assertTrue("Expected TimeoutUnknown, got $result", result is FleetCommandResult.TimeoutUnknown)
+        assertEquals("COMMAND_TIMEOUT_UNKNOWN", result.diagnostic.reason)
+        assertEquals("P", result.diagnostic.snapshot?.shiftState)
         assertEquals("RetryConfig(maxRetries=0) must send signed_command exactly once", 1, frunkAttempts)
     }
 

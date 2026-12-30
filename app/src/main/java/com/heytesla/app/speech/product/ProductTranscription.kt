@@ -107,9 +107,9 @@ internal class ProductTranscription(
         val start = now()
         var committed = false
         var commitAt = 0L
-        val verified = buffer.verifyForLive(owner) { tailQuiet ->
+        val verified = buffer.verifyForLive(owner) { safeForFullLive ->
             commitAt = now()
-            if (!tailQuiet) fallback = VoiceFallback.TAIL_ACTIVE
+            if (!safeForFullLive) fallback = VoiceFallback.TAIL_ACTIVE
             else if (!stopped() && commitAt - onset in 0 until FrunkVoicePolicy.COMMAND_MS) {
                 // session.updated가 아직 없으면 기다리거나 뒷부분만 다시 전송하지 않는다.
                 committed = live.commit(buffer)

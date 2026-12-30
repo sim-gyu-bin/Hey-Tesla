@@ -17,6 +17,7 @@ import com.heytesla.app.speech.KoreanSpeechStreamResult
 import com.heytesla.app.speech.SpeechCommandParser
 import com.heytesla.app.speech.SpeechCommandPhrases
 import com.heytesla.app.speech.product.OpenAiKey
+import com.heytesla.app.speech.product.ProductSpeechGuard
 import com.heytesla.app.speech.product.ProductTranscription
 import com.heytesla.app.speech.product.ProductUtteranceBuffer
 import com.heytesla.app.speech.product.ProductVad
@@ -100,6 +101,39 @@ class TeslaVoiceLiveE2ETest {
                     audio.fill(0)
                 }
             }
+        }
+    }
+
+    @Test(timeout = 45_000) fun realSileroDistinguishesWeakNoiseFromStrongCutoffOnGuardedWav() {
+        assumeTrue("호스트 Silero 미설정", hostVadRequested())
+        HostSilero().use { vad ->
+            val audio = resource("frunk_internal_gap.wav").use(::pcm)
+            for (level in listOf(400, 700, 1000)) {
+                val buffer = ProductUtteranceBuffer(vad)
+                try {
+                    for (offset in audio.indices step ProductUtteranceBuffer.CHUNK_BYTES) {
+                        val count = minOf(ProductUtteranceBuffer.CHUNK_BYTES, audio.size - offset)
+                        if (buffer.append(audio, count, (offset + count) / 32L, offset) ==
+                            ProductUtteranceBuffer.Status.OBSERVED
+                        ) break
+                    }
+                    val pcm = checkNotNull(buffer.pcm)
+                    val end = ProductSpeechGuard(pcm, buffer.bytes).requiredBytes
+                    val noise = kotlin.random.Random(17)
+                    for (i in end - 60 * 32 until end step 2) {
+                        val sample = if (noise.nextBoolean()) level else -level
+                        pcm[i] = sample.toByte()
+                        pcm[i + 1] = (sample shr 8).toByte()
+                    }
+                    var safe: Boolean? = null
+                    check(!buffer.verifyForLive(vad) { safe = it })
+                    check(buffer.guardReason == Guard.INTERNAL_GAP && safe == (level < 1000)) { "RMS=$level" }
+                    check(pcm.all { it == 0.toByte() })
+                } finally {
+                    buffer.clear()
+                }
+            }
+            audio.fill(0)
         }
     }
 

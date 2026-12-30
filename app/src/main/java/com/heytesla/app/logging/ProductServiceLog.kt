@@ -5,6 +5,11 @@ import com.heytesla.app.speech.product.ProductVoiceGuardReason
 
 /** schema33 제품 snapshot 전용 고정 코드. 원문·인식 후보·PCM·차량 식별자/시각은 받지 않는다. */
 internal object ProductServiceLog {
+    val fleetOutcomeEvents = setOf(
+        "FLEET_DIAGNOSTIC_QUERY_OK", "FLEET_DIAGNOSTIC_QUERY_FAILED",
+        "TESLA_FRUNK_BLOCKED", "TESLA_FRUNK_FAILED", "TESLA_FRUNK_RESULT_UNKNOWN",
+        "TESLA_FRUNK_COMMAND_ACKNOWLEDGED",
+    )
     val gears = setOf("P", "R", "N", "D", "UNKNOWN")
     val wakeStages = setOf("CHECKING_VEHICLE", "WAKING_VEHICLE")
     val wakeReasons = setOf(
@@ -52,6 +57,7 @@ internal object ProductServiceLog {
         "FRUNK_ACTION_RESPONSE_UNKNOWN", "FRUNK_OPEN_NOT_OBSERVED", "FRUNK_SEQUENCE_REQUIRED",
         "FRUNK_PROTOCOL_RESPONSE_INVALID", "FRUNK_PURPOSE_INVALID",
         "PROXIMITY_DEPARTED", "PROXIMITY_COOLDOWN", "PROXIMITY_ACCESS_REQUIRED",
+        "PROXIMITY_NOTIFICATION_STOP", "PROXIMITY_FGS_DESTROYED", "PROXIMITY_FGS_START_DENIED",
         "FLEET_CONFIG_REQUIRED", "FLEET_LOGIN_REQUIRED", "NETWORK_OFFLINE",
         "GEAR_NOT_PARK", "VEHICLE_MOVING", "DRIVE_STATE_UNAVAILABLE", "FRUNK_ALREADY_OPEN",
         "VIRTUAL_KEY_NOT_PAIRED", "AUTH_RELOGIN_REQUIRED", "COMMAND_TIMEOUT_UNKNOWN",

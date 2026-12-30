@@ -123,7 +123,7 @@ internal class ProductUtteranceBuffer(private val vad: ProductVad) {
                     try {
                         if (sendFull != null && guardReason != ProductVoiceGuardReason.TAIL_OBSERVATION_INCOMPLETE) {
                             bytes = observedBytes
-                            sendFull(requireNotNull(guard).tailQuiet(requireNotNull(pcm)))
+                            sendFull(requireNotNull(guard).tailQuiet(requireNotNull(pcm), vad, window))
                         }
                     } finally {
                         discard(Status.REJECTED)

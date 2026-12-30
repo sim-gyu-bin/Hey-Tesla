@@ -39,6 +39,9 @@ import com.heytesla.app.DiagnosticState
 import com.heytesla.app.diagnostics.DiagnosticCommandResult
 import com.heytesla.app.fleet.FleetAuthStatus
 import com.heytesla.app.fleet.FleetConfigStatus
+import com.heytesla.app.fleet.FleetUsageMeter
+import com.heytesla.app.fleet.FleetUsageSnapshot
+import com.heytesla.app.fleet.FleetVehicleSnapshot
 import com.heytesla.app.logging.FieldLogFailureCode
 import com.heytesla.app.logging.FieldLogHealth
 import com.heytesla.app.logging.FieldLogStatus
@@ -147,6 +150,22 @@ private fun DiagnosticJobs(
     }
 }
 
+internal fun diagnosticShiftLabel(snapshot: FleetVehicleSnapshot): String =
+    if (!snapshot.driveStatePresent) "미수신 (drive_state 없음 · vehicle_location 권한 확인)"
+    else snapshot.shiftState ?: "null (정차 무탑승)"
+
+internal fun diagnosticQueryMessage(reason: String): String = when (reason) {
+    "FLEET_HTTP_408" -> "조회 결과: 차량 절전 또는 응답 지연(HTTP 408) · 프렁크 명령 시 깨우기를 시도합니다."
+    "VEHICLE_ASLEEP" -> "조회 결과: 차량 절전 중 · 프렁크 명령 시 깨우기를 시도합니다."
+    "FLEET_QUERY_NOT_READY" -> "조회 실패: VIN 또는 Fleet 설정이 준비되지 않았습니다."
+    else -> "조회 실패: $reason"
+}
+
+internal fun FleetUsageSnapshot.diagnosticUsageLabel(): String = String.format(
+    Locale.US, "\$%.2f / \$%.2f (조회 %d · 깨우기 %d · 명령 %d)",
+    estimatedUsd, FleetUsageMeter.MONTHLY_BUDGET_USD, dataCount, wakeCount, commandCount,
+)
+
 @Composable
 private fun FleetStatusDiagnostics(state: DiagnosticState, actions: AppActions) {
     val canQuery = !state.diagnosticQueryRunning &&
@@ -166,9 +185,20 @@ private fun FleetStatusDiagnostics(state: DiagnosticState, actions: AppActions) 
         DetailRow("VIN", state.vehicleVin.maskedVin ?: "미등록")
         DetailRow("OAuth 설정", state.fleet.configStatus.name, technical = true)
         DetailRow("로그인 상태", state.fleet.authStatus.name, technical = true)
+        val scopes = state.fleet.grantedScopes
+        DetailRow("부여된 권한", if (scopes.isEmpty()) "미확인" else scopes.joinToString(", "), technical = true)
+        if (scopes.isNotEmpty() && "vehicle_location" !in scopes) {
+            Text("vehicle_location 누락 · Tesla 재로그인 필요", style = MaterialTheme.typography.bodySmall, color = Coral)
+        }
         DetailRow("도메인 / 리전", "${state.fleet.domain ?: "-"} / ${state.fleet.region.name}")
         DetailRow("가상 키 지문", state.fleet.publicKeyFingerprint ?: "미생성", technical = true)
         DetailRow("네트워크 검증", if (state.networkValidated) "온라인" else "오프라인")
+        state.fleet.usage?.let { usage ->
+            DetailRow("이번 달 추정 사용량", usage.diagnosticUsageLabel())
+            if (usage.proactiveWakePaused) {
+                Text("선제 깨우기 일시중지 · 월 \$10 무료 한도 보호", style = MaterialTheme.typography.bodySmall, color = Coral)
+            }
+        }
         state.fleet.lastLatencyMs?.let { DetailRow("최근 명령 지연", "${it}ms") }
         state.fleet.reason?.let { DetailRow("최근 사유", it, technical = true) }
     }
@@ -186,12 +216,17 @@ private fun FleetStatusDiagnostics(state: DiagnosticState, actions: AppActions) 
         ) {
             Text(if (state.diagnosticQueryRunning) "조회 중..." else "차량 상태 1회 조회")
         }
-        state.diagnosticQueryError?.let {
-            Text("조회 실패: $it", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        state.diagnosticQueryError?.let { reason ->
+            val asleep = reason == "FLEET_HTTP_408" || reason == "VEHICLE_ASLEEP"
+            Text(
+                diagnosticQueryMessage(reason),
+                color = if (asleep) SecondaryText else MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
         state.diagnosticSnapshot?.let { snap ->
             DetailRow("온라인 상태", snap.onlineState ?: "확인 안 됨")
-            DetailRow("기어(shift_state)", snap.shiftState ?: "null (정차 무탑승)")
+            DetailRow("기어(shift_state)", diagnosticShiftLabel(snap))
             DetailRow("프렁크", when (snap.frontTrunkOpen) {
                 true -> "열림 보고"
                 false -> "닫힘 보고"

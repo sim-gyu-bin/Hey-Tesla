@@ -37,11 +37,24 @@ internal class ProductSpeechGuard(pcm: ByteArray, private val endpoint: Int) {
         threshold = maxOf(200.0, p90 * 0.25)
     }
 
-    /** 전체 전사에만 적용한다. 마지막 60ms에도 활동이 있으면 취소어가 잘린 것과 구분할 수 없다. */
-    fun tailQuiet(pcm: ByteArray): Boolean {
-        val limit = minOf(threshold, ABSOLUTE.toDouble())
+    /** 전체 Live 전사 전용. 강한 끝단은 차단하고 약한 잔향은 음성이 이어지는지 따로 확인한다. */
+    fun tailQuiet(pcm: ByteArray, vad: ProductVad, window: FloatArray): Boolean {
+        var checkSpeech = false
         for (start in requiredBytes - 3 * FRAME until requiredBytes step FRAME) {
-            if (rms(pcm, start, requiredBytes) >= limit) return false
+            val level = rms(pcm, start, requiredBytes)
+            if (level >= ABSOLUTE) return false
+            if (level >= 200.0) checkSpeech = true
+        }
+        if (!checkSpeech) return true
+
+        // rejection은 중간에 반환할 수 있다. 마이크 종료 후 새 상태에서 마지막 1.024초를
+        // 실제 끝에 맞춰 재검사한다. 마지막 두 창(64ms)의 발화는 잘린 취소어일 수 있다.
+        vad.reset()
+        val stride = WINDOW * 2
+        val first = requiredBytes - minOf(32, requiredBytes / stride) * stride
+        for (offset in first until requiredBytes step stride) {
+            ProductUtteranceBuffer.readWindow(pcm, offset, window, 0, WINDOW)
+            if (vad.secondary(window) && offset >= requiredBytes - 2 * stride) return false
         }
         return true
     }

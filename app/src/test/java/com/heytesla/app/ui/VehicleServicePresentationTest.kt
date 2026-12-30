@@ -5,6 +5,7 @@ import com.heytesla.app.fleet.FleetAuthStatus
 import com.heytesla.app.fleet.FleetConfigStatus
 import com.heytesla.app.fleet.FleetStage
 import com.heytesla.app.fleet.FleetState
+import com.heytesla.app.fleet.FleetVehicleSnapshot
 import com.heytesla.app.proximity.ProximityStage
 import com.heytesla.app.proximity.ProximityState
 import com.heytesla.app.speech.product.ProductVoiceGuardReason
@@ -16,6 +17,45 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VehicleServicePresentationTest {
+    @Test
+    fun newApproachPreservesLastBlockUntilExplicitRestart() {
+        val state = FleetState(stage = FleetStage.BLOCKED, reason = "DRIVE_STATE_UNAVAILABLE")
+        val next = state.beginApproach()
+        assertEquals(FleetStage.IDLE, next.stage)
+        assertEquals("DRIVE_STATE_UNAVAILABLE", next.reason)
+        assertEquals(null, next.beginApproach(explicitStart = true).reason)
+    }
+
+    @Test
+    fun gearLabelDistinguishesMissingDriveStateFromParkedNull() {
+        fun label(present: Boolean, gear: String?) =
+            diagnosticShiftLabel(FleetVehicleSnapshot(present, gear, false, false, true, "online", 0L))
+        assertEquals("미수신 (drive_state 없음 · vehicle_location 권한 확인)", label(false, null))
+        assertEquals("null (정차 무탑승)", label(true, null))
+        assertEquals("P", label(true, "P"))
+    }
+
+    @Test
+    fun sleepIsNotReportedAsAnAttemptedWakeOrAQueryFailure() {
+        val timeout = diagnosticQueryMessage("FLEET_HTTP_408")
+        assertTrue(timeout.contains("408"))
+        for (text in listOf(timeout, diagnosticQueryMessage("VEHICLE_ASLEEP"))) {
+            assertTrue(text.contains("절전"))
+            assertTrue(text.contains("프렁크 명령 시"))
+            assertFalse(text.contains("조회 실패"))
+        }
+        assertEquals("조회 실패: FLEET_HTTP_401", diagnosticQueryMessage("FLEET_HTTP_401"))
+    }
+
+    @Test
+    fun deniedForegroundPromotionNeverPresentsWaitingOrListening() {
+        val state = listening().copy(serviceActive = false, serviceStopReason = "PROXIMITY_FGS_START_DENIED")
+        val result = vehicleServicePresentation(state)
+        assertEquals(VehicleServiceStatus.FAILED, result.kind)
+        assertTrue(result.error)
+        assertTrue(result.text.contains("시작 제한"))
+    }
+
     private fun listening() = DiagnosticState(
         serviceEnabled = true,
         serviceActive = true,

@@ -8,12 +8,16 @@ import com.boltfortesla.teslafleetsdk.handshake.KeyNotPairedException
 import com.boltfortesla.teslafleetsdk.net.api.vehicle.commands.VehicleCommands
 import com.boltfortesla.teslafleetsdk.net.api.vehicle.endpoints.VehicleEndpoints
 import com.boltfortesla.teslafleetsdk.net.api.vehicle.endpoints.response.VehicleDataResponse
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.ConnectionPool
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import retrofit2.HttpException
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
@@ -25,7 +29,7 @@ import java.util.concurrent.atomic.AtomicReference
  * Tesla Fleet API 직접 호출 컨트롤러 (Bolt SDK 3.1.5 기반, 중계 서버 0대).
  * - 모든 차량 조회/명령에 RetryConfig(maxRetries = 0)을 강제해 타임아웃 중복 실행을 차단한다.
  * - 명령 전 vehicle_data의 drive_state(기어 D/R/N·이동 차단)와 vehicle_state.ft(이미 열림 차단)를 검사한다.
- * - wake_up은 명령 확정 후 차량이 수면/오프라인일 때만 5분 쿨다운당 최대 1회 수행한다.
+ * - 근접 선조회와 명령 조회가 하나의 5분 깨우기 예산을 공유한다. 선조회 결과로 제어하지 않는다.
  * - 세션 캐시는 암호화 저장소로 영속화해 재시작 후 추가 핸드셰이크를 최소화한다.
  */
 internal class FleetFrunkController(
@@ -39,11 +43,14 @@ internal class FleetFrunkController(
     private val sharedHttpClient: OkHttpClient = defaultHttpClient(),
     private val baseUrlInterceptor: Interceptor? = null,
     private val wakePollDelaysMs: List<Long> = DEFAULT_WAKE_POLL_DELAYS_MS,
+    private val usageMeter: FleetUsageMeter = FleetUsageMeter(),
+    private val onUsageChanged: (FleetUsageSnapshot) -> Unit = {},
 ) {
     private val commandMutex = Mutex()
 
-    @Volatile
+    private val wakeLock = Any()
     private var lastWakeUpElapsedMs: Long = Long.MIN_VALUE
+    private var preWakeVin: String? = null
 
     @Volatile
     private var fleetApi: TeslaFleetApi? = null
@@ -68,53 +75,83 @@ internal class FleetFrunkController(
         baseUrlInterceptor?.let { addInterceptor(it) }
     }
 
-    /**
-     * 근접 진입 시 음성 준비와 병렬로 토큰 사전 갱신만 수행한다.
-     * 단순 통과 시 불필요한 비용($0.02/회)과 배터리를 막기 위해 wake_up은 호출하지 않는다.
-     */
-    suspend fun prepareSession(config: FleetConfig): FleetTokenResult {
+    /** 실제 근접 회차에서만 한 번 선조회한다. 기상 폴링과 제어는 명령 경로 전용이다. */
+    suspend fun prepareSession(
+        config: FleetConfig,
+        vin: String? = null,
+        stillCurrent: () -> Boolean = { true },
+    ): FleetTokenResult {
         if (!isNetworkValidated()) return FleetTokenResult.TransientFailure("NETWORK_OFFLINE")
         val started = nowMs()
         val result = oauthClient.validAccessToken(config)
-        if (result is FleetTokenResult.Valid && result.refreshed) {
-            onMetric(FleetMetric(FleetMetricStep.TOKEN_REFRESH, elapsed(started)))
+        if (result !is FleetTokenResult.Valid) return result
+        if (result.refreshed) onMetric(FleetMetric(FleetMetricStep.TOKEN_REFRESH, elapsed(started)))
+        if (vin == null || !stillCurrent() || !isNetworkValidated()) return result
+        try {
+            val session = VehicleReadSession(config, vin, result)
+            val state = session.read(stillCurrent)
+            if (state is VehicleDataFetch.AuthInvalid) return FleetTokenResult.ReloginRequired(state.reason)
+            if (state !is VehicleDataFetch.Failed) return session.token
+            if (!state.asleep) return FleetTokenResult.TransientFailure(state.reason)
+            if (!stillCurrent() || !isNetworkValidated()) return session.token
+            return when (val failure = wakeOnce(session.endpoints, vin, proactive = true)) {
+                is VehicleDataFetch.AuthInvalid -> {
+                    oauthClient.clearSession(session.token.accessToken)
+                    FleetTokenResult.ReloginRequired(failure.reason)
+                }
+                is VehicleDataFetch.Failed -> FleetTokenResult.TransientFailure(failure.reason)
+                else -> session.token
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            // 선조회 실패가 독립적으로 진행 중인 음성 회차를 중단하지 않는다.
+            return FleetTokenResult.TransientFailure(classifyReason(error))
         }
-        return result
     }
 
-    /** 진단 화면 전용 1회 읽기 조회. 명령이나 깨우기를 실행하지 않는다. */
-    suspend fun queryVehicleState(config: FleetConfig, vin: String): Result<FleetVehicleSnapshot> {
-        if (!isNetworkValidated()) return Result.failure(IllegalStateException("NETWORK_OFFLINE"))
-        val tokenResult = oauthClient.validAccessToken(config)
-        val accessToken = when (tokenResult) {
-            is FleetTokenResult.Valid -> tokenResult.accessToken
-            is FleetTokenResult.ReloginRequired -> return Result.failure(IllegalStateException(tokenResult.reason))
-            is FleetTokenResult.TransientFailure -> return Result.failure(IllegalStateException(tokenResult.reason))
-        }
-        val started = nowMs()
-        val endpoints = api().vehicleEndpoints(
+    private fun vehicleEndpoints(config: FleetConfig, vin: String, accessToken: String) =
+        api().vehicleEndpoints(
             vin = vin,
             region = config.region,
             accessToken = accessToken,
             retryConfig = NO_RETRY,
             clientBuilder = clientBuilder(),
         )
-        val dataResult = endpoints.getVehicleData(
+
+    private suspend fun readVehicleData(endpoints: VehicleEndpoints) = run {
+        onUsageChanged(usageMeter.record(FleetUsageKind.DATA))
+        val started = nowMs()
+        endpoints.getVehicleData(
             listOf(VehicleEndpoints.Endpoint.DRIVE_STATE, VehicleEndpoints.Endpoint.VEHICLE_STATE),
-        )
-        onMetric(FleetMetric(FleetMetricStep.VEHICLE_DATA, elapsed(started)))
-        val body = dataResult.getOrElse { return Result.failure(mapFailure(it)) }
-        val response = body.response ?: return Result.failure(IllegalStateException("VEHICLE_DATA_EMPTY"))
+        ).also { onMetric(FleetMetric(FleetMetricStep.VEHICLE_DATA, elapsed(started))) }
+    }
+
+    /** 진단 화면 전용 1회 읽기 조회. 명령이나 깨우기를 실행하지 않는다. */
+    suspend fun queryVehicleState(config: FleetConfig, vin: String): Result<FleetVehicleSnapshot> {
+        if (!isNetworkValidated()) return Result.failure(IllegalStateException("NETWORK_OFFLINE"))
+        val token = when (val result = oauthClient.validAccessToken(config)) {
+            is FleetTokenResult.Valid -> result
+            is FleetTokenResult.ReloginRequired -> return Result.failure(IllegalStateException(result.reason))
+            is FleetTokenResult.TransientFailure -> return Result.failure(IllegalStateException(result.reason))
+        }
+        return when (val state = VehicleReadSession(config, vin, token).read()) {
+            is VehicleDataFetch.Ready -> Result.success(snapshot(state.data))
+            is VehicleDataFetch.Error -> Result.failure(IllegalStateException(state.reason))
+        }
+    }
+
+    private fun snapshot(response: VehicleDataResponse): FleetVehicleSnapshot {
+        val drive = response.driveState
         val vehicleState: VehicleDataResponse.VehicleState? = response.vehicleState
-        return Result.success(
-            FleetVehicleSnapshot(
-                shiftState = response.driveState?.shiftState,
-                speed = response.driveState?.speed,
-                frontTrunkOpen = vehicleState?.let { it.ft != 0 },
-                locked = vehicleState?.locked,
-                onlineState = response.state,
-                observedElapsedMs = nowMs(),
-            ),
+        return FleetVehicleSnapshot(
+            driveStatePresent = drive != null,
+            shiftState = drive?.shiftState,
+            speedPresent = drive?.speed != null,
+            frontTrunkOpen = vehicleState?.let { it.ft != 0 },
+            locked = vehicleState?.locked,
+            onlineState = response.state,
+            observedElapsedMs = nowMs(),
         )
     }
 
@@ -136,12 +173,12 @@ internal class FleetFrunkController(
 
         val tokenStarted = nowMs()
         val tokenResult = oauthClient.validAccessToken(config)
-        val accessToken = when (tokenResult) {
+        val token = when (tokenResult) {
             is FleetTokenResult.Valid -> {
                 if (tokenResult.refreshed) {
                     onMetric(FleetMetric(FleetMetricStep.TOKEN_REFRESH, elapsed(tokenStarted)))
                 }
-                tokenResult.accessToken
+                tokenResult
             }
             is FleetTokenResult.ReloginRequired -> {
                 onStage(FleetStage.FAILED, tokenResult.reason)
@@ -153,20 +190,12 @@ internal class FleetFrunkController(
             }
         }
 
-        val endpoints = api().vehicleEndpoints(
-            vin = vin,
-            region = config.region,
-            accessToken = accessToken,
-            retryConfig = NO_RETRY,
-            clientBuilder = clientBuilder(),
-        )
-
+        val session = VehicleReadSession(config, vin, token)
         onStage(FleetStage.CHECKING_VEHICLE, null)
-        val vehicleData = fetchVehicleDataWithSingleWake(endpoints)
+        val vehicleData = fetchVehicleDataWithSingleWake(session, vin)
         val data = when (vehicleData) {
             is VehicleDataFetch.Ready -> vehicleData.data
             is VehicleDataFetch.AuthInvalid -> {
-                oauthClient.clearSession()
                 onStage(FleetStage.FAILED, vehicleData.reason)
                 return@withLock FleetCommandResult.Failed(vehicleData.reason, authInvalid = true)
             }
@@ -180,10 +209,11 @@ internal class FleetFrunkController(
             }
         }
 
+        val snapshot = snapshot(data)
         val safetyError = evaluateFrunkSafety(data)
         if (safetyError != null) {
             onStage(FleetStage.BLOCKED, safetyError)
-            return@withLock FleetCommandResult.Blocked(safetyError)
+            return@withLock FleetCommandResult.Blocked(safetyError, snapshot)
         }
 
         onStage(FleetStage.SENDING_COMMAND, null)
@@ -214,10 +244,11 @@ internal class FleetFrunkController(
             sharedSecretFetcher = virtualKeyStore,
             commandProtocolSupported = true,
             region = config.region,
-            accessToken = accessToken,
+            accessToken = session.token.accessToken,
             retryConfig = NO_RETRY,
             clientBuilder = clientBuilder().addInterceptor(observerInterceptor),
         )
+        onUsageChanged(usageMeter.record(FleetUsageKind.COMMAND))
         val result = commands.actuateTrunk(VehicleCommands.Trunk.FRONT)
         onMetric(FleetMetric(FleetMetricStep.SIGNED_COMMAND, elapsed(cmdStarted)))
 
@@ -227,37 +258,34 @@ internal class FleetFrunkController(
                 val totalMs = elapsed(totalStarted)
                 onMetric(FleetMetric(FleetMetricStep.FRUNK_TOTAL, totalMs))
                 onStage(FleetStage.ACKNOWLEDGED, null)
-                FleetCommandResult.Acknowledged(
-                    totalMs = totalMs,
-                    shiftState = data.driveState?.shiftState ?: SHIFT_PARKED_IDLE,
-                )
+                FleetCommandResult.Acknowledged(totalMs, snapshot)
             },
             onFailure = { error ->
                 val httpCode = observedHttpStatus.get() ?: httpStatusCode(error)
                 when {
                     httpCode == 401 || httpCode == 403 -> {
-                        oauthClient.clearSession()
+                        oauthClient.clearSession(session.token.accessToken)
                         onStage(FleetStage.FAILED, "AUTH_RELOGIN_REQUIRED")
-                        FleetCommandResult.Failed("AUTH_RELOGIN_REQUIRED", authInvalid = true)
+                        FleetCommandResult.Failed("AUTH_RELOGIN_REQUIRED", authInvalid = true, snapshot = snapshot)
                     }
                     error is KeyNotPairedException -> {
                         onStage(FleetStage.FAILED, "VIRTUAL_KEY_NOT_PAIRED")
-                        FleetCommandResult.Failed("VIRTUAL_KEY_NOT_PAIRED")
+                        FleetCommandResult.Failed("VIRTUAL_KEY_NOT_PAIRED", snapshot = snapshot)
                     }
                     observedTimeout.get() || isTimeout(error) -> {
                         // 전송 후 타임아웃은 차량 실행 여부를 알 수 없으므로 자동 재시도하지 않는다.
                         onStage(FleetStage.TIMEOUT_UNKNOWN, "COMMAND_TIMEOUT_UNKNOWN")
-                        FleetCommandResult.TimeoutUnknown(elapsed(totalStarted))
+                        FleetCommandResult.TimeoutUnknown(elapsed(totalStarted), snapshot)
                     }
                     httpCode != null -> {
                         val reason = "FLEET_HTTP_$httpCode"
                         onStage(FleetStage.FAILED, reason)
-                        FleetCommandResult.Failed(reason)
+                        FleetCommandResult.Failed(reason, snapshot = snapshot)
                     }
                     else -> {
                         val reason = classifyReason(error)
                         onStage(FleetStage.FAILED, reason)
-                        FleetCommandResult.Failed(reason)
+                        FleetCommandResult.Failed(reason, snapshot = snapshot)
                     }
                 }
             },
@@ -266,58 +294,112 @@ internal class FleetFrunkController(
 
     private sealed interface VehicleDataFetch {
         data class Ready(val data: VehicleDataResponse) : VehicleDataFetch
-        data class AuthInvalid(val reason: String) : VehicleDataFetch
-        data class Blocked(val reason: String) : VehicleDataFetch
-        data class Failed(val reason: String) : VehicleDataFetch
+        sealed interface Error : VehicleDataFetch { val reason: String }
+        data class AuthInvalid(override val reason: String = "AUTH_RELOGIN_REQUIRED") : Error
+        data class Blocked(override val reason: String) : Error
+        data class Failed(override val reason: String, val asleep: Boolean = false) : Error
     }
 
-    private suspend fun fetchVehicleDataWithSingleWake(endpoints: VehicleEndpoints): VehicleDataFetch {
-        val started = nowMs()
-        val first = endpoints.getVehicleData(
-            listOf(VehicleEndpoints.Endpoint.DRIVE_STATE, VehicleEndpoints.Endpoint.VEHICLE_STATE),
-        )
-        onMetric(FleetMetric(FleetMetricStep.VEHICLE_DATA, elapsed(started)))
-        first.getOrNull()?.response?.let { return VehicleDataFetch.Ready(it) }
+    /** 최초 조회와 기상 확인 전체에 갱신 기회 하나만 부여한다. wake_up과 서명 명령은 재실행하지 않는다. */
+    private inner class VehicleReadSession(
+        private val config: FleetConfig,
+        private val vin: String,
+        initial: FleetTokenResult.Valid,
+    ) {
+        var token = initial
+            private set
+        var endpoints = vehicleEndpoints(config, vin, initial.accessToken)
+            private set
+        private var refreshAttempted = false
 
-        val firstError = first.exceptionOrNull()
-        if (firstError != null && isAuthError(firstError)) {
-            return VehicleDataFetch.AuthInvalid("AUTH_RELOGIN_REQUIRED")
-        }
-        if (firstError == null || !isVehicleAsleep(firstError)) {
-            return VehicleDataFetch.Failed(classifyReason(firstError))
+        private suspend fun invalidate(): VehicleDataFetch.AuthInvalid {
+            oauthClient.clearSession(token.accessToken)
+            return VehicleDataFetch.AuthInvalid()
         }
 
-        // 수면/오프라인 차량: 5분 쿨다운당 최대 1회 wake_up
-        val now = nowMs()
-        if (lastWakeUpElapsedMs != Long.MIN_VALUE && now - lastWakeUpElapsedMs in 0L until WAKE_COOLDOWN_MS) {
-            return VehicleDataFetch.Blocked("WAKE_COOLDOWN_ACTIVE")
+        suspend fun read(stillCurrent: () -> Boolean = { true }): VehicleDataFetch {
+            var response = readVehicleData(endpoints)
+            currentCoroutineContext().ensureActive()
+            if (!stillCurrent()) return VehicleDataFetch.Blocked("PREPARATION_ENDED")
+            if (httpStatusCode(response.exceptionOrNull()) == 401 && !refreshAttempted) {
+                refreshAttempted = true
+                val started = nowMs()
+                val refreshed = oauthClient.validAccessToken(
+                    config, forceRefresh = true, rejectedAccessToken = token.accessToken,
+                )
+                when (refreshed) {
+                    is FleetTokenResult.ReloginRequired -> return invalidate()
+                    is FleetTokenResult.TransientFailure -> return VehicleDataFetch.Failed(refreshed.reason)
+                    is FleetTokenResult.Valid -> {
+                        if (refreshed.refreshed) onMetric(FleetMetric(FleetMetricStep.TOKEN_REFRESH, elapsed(started)))
+                        token = refreshed
+                    }
+                }
+                if (!stillCurrent()) return VehicleDataFetch.Blocked("PREPARATION_ENDED")
+                if (!isNetworkValidated()) return VehicleDataFetch.Failed("NETWORK_OFFLINE")
+                endpoints = vehicleEndpoints(config, vin, token.accessToken)
+                response = readVehicleData(endpoints)
+                currentCoroutineContext().ensureActive()
+                if (!stillCurrent()) return VehicleDataFetch.Blocked("PREPARATION_ENDED")
+            }
+            val error = response.exceptionOrNull()
+            if (error != null) {
+                if (isAuthError(error)) return invalidate()
+                return VehicleDataFetch.Failed(classifyReason(error), asleep = isVehicleAsleep(error))
+            }
+            val data = response.getOrNull()?.response ?: return VehicleDataFetch.Failed("VEHICLE_DATA_EMPTY")
+            return VehicleDataFetch.Ready(data)
         }
-        onStage(FleetStage.WAKING_VEHICLE, null)
-        lastWakeUpElapsedMs = now
-        val wakeStarted = nowMs()
-        val wakeResult = endpoints.wakeUp()
-        onMetric(FleetMetric(FleetMetricStep.WAKE_UP, elapsed(wakeStarted)))
-        val wakeError = wakeResult.exceptionOrNull()
-        if (wakeError != null) {
-            return if (isAuthError(wakeError)) VehicleDataFetch.AuthInvalid("AUTH_RELOGIN_REQUIRED")
+    }
+
+    /** HTTP 대기 전에 예산을 예약한다. null이면 같은 차량의 기상 확인으로 진행할 수 있다. */
+    private suspend fun wakeOnce(endpoints: VehicleEndpoints, vin: String, proactive: Boolean): VehicleDataFetch? {
+        currentCoroutineContext().ensureActive()
+        val usage: FleetUsageSnapshot
+        val started = synchronized(wakeLock) {
+            val now = nowMs()
+            if (lastWakeUpElapsedMs != Long.MIN_VALUE) {
+                val age = now - lastWakeUpElapsedMs
+                if (age < WAKE_COOLDOWN_MS) {
+                    if (!proactive && preWakeVin == vin && age in 0L until WAKE_IN_FLIGHT_WINDOW_MS) return null
+                    return VehicleDataFetch.Blocked("WAKE_COOLDOWN_ACTIVE")
+                }
+            }
+            usage = if (proactive) {
+                usageMeter.tryRecordProactiveWake() ?: return VehicleDataFetch.Blocked("PROACTIVE_WAKE_PAUSED")
+            } else usageMeter.record(FleetUsageKind.WAKE)
+            lastWakeUpElapsedMs = now
+            preWakeVin = if (proactive) vin else null
+            now
+        }
+        var accepted = false
+        try {
+            onUsageChanged(usage)
+            val result = endpoints.wakeUp()
+            accepted = result.isSuccess
+            val error = result.exceptionOrNull() ?: return null
+            return if (isAuthError(error)) VehicleDataFetch.AuthInvalid("AUTH_RELOGIN_REQUIRED")
             else VehicleDataFetch.Failed("WAKE_UP_FAILED")
+        } finally {
+            if (!accepted && proactive) synchronized(wakeLock) {
+                if (lastWakeUpElapsedMs == started) preWakeVin = null
+            }
+            onMetric(FleetMetric(FleetMetricStep.WAKE_UP, elapsed(started)))
         }
+    }
 
+    private suspend fun fetchVehicleDataWithSingleWake(session: VehicleReadSession, vin: String): VehicleDataFetch {
+        val first = session.read()
+        if (first !is VehicleDataFetch.Failed || !first.asleep) return first
+        onStage(FleetStage.WAKING_VEHICLE, null)
+        wakeOnce(session.endpoints, vin, proactive = false)?.let {
+            if (it is VehicleDataFetch.AuthInvalid) oauthClient.clearSession(session.token.accessToken)
+            return it
+        }
         for (waitMs in wakePollDelaysMs) {
             if (waitMs > 0L) delay(waitMs)
-            val pollStarted = nowMs()
-            val polled = endpoints.getVehicleData(
-                listOf(VehicleEndpoints.Endpoint.DRIVE_STATE, VehicleEndpoints.Endpoint.VEHICLE_STATE),
-            )
-            onMetric(FleetMetric(FleetMetricStep.VEHICLE_DATA, elapsed(pollStarted)))
-            polled.getOrNull()?.response?.let { return VehicleDataFetch.Ready(it) }
-            val pollError = polled.exceptionOrNull()
-            if (pollError != null && isAuthError(pollError)) {
-                return VehicleDataFetch.AuthInvalid("AUTH_RELOGIN_REQUIRED")
-            }
-            if (pollError != null && !isVehicleAsleep(pollError)) {
-                return VehicleDataFetch.Failed(classifyReason(pollError))
-            }
+            val polled = session.read()
+            if (polled !is VehicleDataFetch.Failed || !polled.asleep) return polled
         }
         return VehicleDataFetch.Failed("VEHICLE_WAKE_TIMEOUT")
     }
@@ -337,15 +419,16 @@ internal class FleetFrunkController(
 
     companion object {
         const val WAKE_COOLDOWN_MS = 5L * 60_000L
-        const val SHIFT_PARKED_IDLE = "PARKED_IDLE"
+        const val WAKE_IN_FLIGHT_WINDOW_MS = 30_000L
         val NO_RETRY = TeslaFleetApi.RetryConfig(maxRetries = 0)
-        val DEFAULT_WAKE_POLL_DELAYS_MS = listOf(2_000L, 3_000L, 4_000L)
+        val DEFAULT_WAKE_POLL_DELAYS_MS = listOf(1_500L, 2_000L, 2_000L, 2_500L)
 
         fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
-            .writeTimeout(8, TimeUnit.SECONDS)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .callTimeout(30, TimeUnit.SECONDS)
             .retryOnConnectionFailure(false)
             .build()
 
@@ -376,7 +459,8 @@ internal class FleetFrunkController(
                 return "VEHICLE_MOVING"
             }
             val vehicleState: VehicleDataResponse.VehicleState? = data.vehicleState
-            if (vehicleState != null && vehicleState.ft != 0) {
+            if (vehicleState == null) return "VEHICLE_STATE_UNAVAILABLE"
+            if (vehicleState.ft != 0) {
                 return "FRUNK_ALREADY_OPEN"
             }
             return null
@@ -385,13 +469,8 @@ internal class FleetFrunkController(
         private fun httpStatusCode(error: Throwable?): Int? {
             var cursor: Throwable? = error
             while (cursor != null) {
-                if (cursor.javaClass.name == "retrofit2.HttpException") {
-                    return try {
-                        cursor.javaClass.getMethod("code").invoke(cursor) as? Int
-                    } catch (_: Exception) {
-                        null
-                    }
-                }
+                // Bolt의 UnrecoverableHttpException도 HttpException을 상속한다.
+                if (cursor is HttpException) return cursor.code()
                 cursor = cursor.cause
             }
             return null
@@ -401,7 +480,7 @@ internal class FleetFrunkController(
             httpStatusCode(error).let { it == 401 || it == 403 }
 
         private fun isVehicleAsleep(error: Throwable): Boolean =
-            httpStatusCode(error).let { it == 408 || it == 503 } ||
+            httpStatusCode(error) == 408 ||
                 error.javaClass.simpleName == "VehicleTemporarilyUnavailableException"
 
         private fun isTimeout(error: Throwable): Boolean {
@@ -413,8 +492,9 @@ internal class FleetFrunkController(
             return false
         }
 
-        private fun classifyReason(error: Throwable?): String {
+        internal fun classifyReason(error: Throwable?): String {
             if (error == null) return "FLEET_UNKNOWN_ERROR"
+            if (error.javaClass.simpleName == "VehicleTemporarilyUnavailableException") return "VEHICLE_ASLEEP"
             httpStatusCode(error)?.let { return "FLEET_HTTP_$it" }
             return when (error) {
                 is KeyNotPairedException -> "VIRTUAL_KEY_NOT_PAIRED"
@@ -423,8 +503,5 @@ internal class FleetFrunkController(
                 else -> "FLEET_COMMAND_FAILED"
             }
         }
-
-        private fun mapFailure(error: Throwable): IllegalStateException =
-            IllegalStateException(classifyReason(error))
     }
 }

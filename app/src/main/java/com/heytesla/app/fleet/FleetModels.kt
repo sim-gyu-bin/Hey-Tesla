@@ -21,6 +21,22 @@ data class FleetMetric(
     val elapsedMs: Long,
 )
 
+/** 임의의 예외 메시지·응답 본문은 진단 화면과 보존 로그 양쪽에서 차단한다. */
+private val queryHttpReason = Regex("(?:FLEET|AUTH|TOKEN)_HTTP_[1-5][0-9]{2}")
+
+internal fun safeFleetReason(code: String?): String = when (code) {
+    "FLEET_CONFIG_REQUIRED", "FLEET_LOGIN_REQUIRED", "FLEET_QUERY_FAILED",
+    "OAUTH_DENIED", "OAUTH_STATE_MISSING", "OAUTH_STATE_EXPIRED", "OAUTH_STATE_MISMATCH",
+    "DRIVE_STATE_UNAVAILABLE", "GEAR_NOT_PARK", "VEHICLE_MOVING", "FRUNK_ALREADY_OPEN",
+    "WAKE_COOLDOWN_ACTIVE", "UNSUPPORTED_COMMAND", "AUTH_RELOGIN_REQUIRED",
+    "WAKE_UP_FAILED", "VEHICLE_WAKE_TIMEOUT",
+    "FLEET_QUERY_NOT_READY", "NETWORK_OFFLINE", "NOT_SIGNED_IN", "TOKEN_STORE_UNREADABLE",
+    "TOKEN_ACCESS_MISSING", "TOKEN_REFRESH_MISSING", "TOKEN_SAVE_FAILED", "TOKEN_NETWORK_ERROR",
+    "VEHICLE_DATA_EMPTY", "VEHICLE_STATE_UNAVAILABLE", "VEHICLE_ASLEEP", "VIRTUAL_KEY_NOT_PAIRED", "COMMAND_TIMEOUT_UNKNOWN",
+    "FLEET_NETWORK_ERROR", "FLEET_UNKNOWN_ERROR", "FLEET_COMMAND_FAILED" -> code
+    else -> code?.takeIf(queryHttpReason::matches) ?: "FLEET_QUERY_FAILED"
+}
+
 enum class FleetConfigStatus {
     CHECKING,
     UNCONFIGURED,
@@ -49,18 +65,37 @@ enum class FleetStage {
     TIMEOUT_UNKNOWN,
 }
 
-data class FleetVehicleSnapshot(
-    val shiftState: String?,
-    val speed: String?,
+/** SDK 응답은 보관하지 않는다. 속도는 수신 여부만, 문자열은 알려진 상태만 남긴다. */
+class FleetVehicleSnapshot(
+    val driveStatePresent: Boolean,
+    shiftState: String?,
+    val speedPresent: Boolean,
     val frontTrunkOpen: Boolean?,
     val locked: Boolean?,
-    val onlineState: String?,
+    onlineState: String?,
     val observedElapsedMs: Long,
-)
+) {
+    val shiftState = when (val gear = shiftState?.trim()?.uppercase()) {
+        null -> null
+        "P", "R", "N", "D" -> gear
+        else -> "UNKNOWN"
+    }
+    val onlineState = when (val state = onlineState?.lowercase()) {
+        null -> null
+        "online", "offline", "asleep" -> state
+        else -> "unknown"
+    }
+}
+
+/** 해당 요청에서 직접 관측한 상태만 연결한다. 조회 전 실패는 snapshot이 없다. */
+class FleetDiagnosticOutcome(reason: String?, val snapshot: FleetVehicleSnapshot? = null) {
+    val reason = reason?.let(::safeFleetReason)
+}
 
 data class FleetState(
     val configStatus: FleetConfigStatus = FleetConfigStatus.CHECKING,
     val authStatus: FleetAuthStatus = FleetAuthStatus.CHECKING,
+    val grantedScopes: List<String> = emptyList(),
     val virtualKeyReady: Boolean = false,
     val publicKeyFingerprint: String? = null,
     val domain: String? = null,
@@ -74,11 +109,25 @@ data class FleetState(
     val reason: String? = null,
     val writeFailed: Boolean = false,
     val partnerRegistrationStatus: String? = null,
-)
+    val usage: FleetUsageSnapshot? = null,
+) {
+    internal fun beginApproach(explicitStart: Boolean = false) = copy(
+        stage = FleetStage.IDLE,
+        frunkCommandSent = false,
+        frunkCommandAcknowledged = false,
+        reason = if (explicitStart) null else reason,
+    )
+}
 
-sealed interface FleetCommandResult {
-    data class Acknowledged(val totalMs: Long, val shiftState: String?) : FleetCommandResult
-    data class TimeoutUnknown(val totalMs: Long) : FleetCommandResult
-    data class Blocked(val reason: String) : FleetCommandResult
-    data class Failed(val reason: String, val authInvalid: Boolean = false) : FleetCommandResult
+sealed class FleetCommandResult(reason: String?, snapshot: FleetVehicleSnapshot?) {
+    val diagnostic = FleetDiagnosticOutcome(reason, snapshot)
+
+    class Acknowledged(val totalMs: Long, snapshot: FleetVehicleSnapshot) :
+        FleetCommandResult(null, snapshot)
+    class TimeoutUnknown(val totalMs: Long, snapshot: FleetVehicleSnapshot) :
+        FleetCommandResult("COMMAND_TIMEOUT_UNKNOWN", snapshot)
+    class Blocked(reason: String, snapshot: FleetVehicleSnapshot? = null) :
+        FleetCommandResult(reason, snapshot)
+    class Failed(reason: String, val authInvalid: Boolean = false, snapshot: FleetVehicleSnapshot? = null) :
+        FleetCommandResult(reason, snapshot)
 }
