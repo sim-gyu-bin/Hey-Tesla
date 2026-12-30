@@ -21,6 +21,7 @@ internal class AppActions(
     val canEditFleetConfig: () -> Boolean,
     val saveFleetConfig: (FleetConfig?) -> Boolean,
     val copyFleetPublicKey: () -> Boolean,
+    val changeFleetSigningKey: (ByteArray?) -> Unit,
     val startFleetLogin: () -> Unit,
     val logoutFleet: () -> Unit,
     val registerFleetPartnerDomain: () -> Unit,

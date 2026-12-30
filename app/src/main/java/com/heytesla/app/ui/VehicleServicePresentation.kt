@@ -101,7 +101,7 @@ internal fun vehicleServicePresentation(state: DiagnosticState): VehicleServiceP
     if (state.wakeWord.wakeWordPreferenceFailed) {
         return status(VehicleServiceStatus.BLOCKED, "호출어 설정 확인 필요 · 설정에서 다시 저장해 주세요")
     }
-    val bleAvailable = state.bluetoothPermission && state.bluetoothScanPermission && fleet.bleKeyPresent == true
+    val bleAvailable = state.bluetoothPermission && fleet.bleKeyPresent == true
     if (!bleAvailable && fleet.configStatus != FleetConfigStatus.READY) {
         return status(VehicleServiceStatus.BLOCKED, "Fleet API 설정 필요 · 설정에서 OAuth 정보를 입력해 주세요")
     }

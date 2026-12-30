@@ -47,6 +47,13 @@ import com.heytesla.app.DiagnosticState
 import com.heytesla.app.fleet.FleetAuthStatus
 import com.heytesla.app.fleet.FleetConfig
 import com.heytesla.app.fleet.FleetConfigStatus
+import com.heytesla.app.fleet.FleetSigningPem
+import com.heytesla.app.fleet.FleetState
+
+internal fun FleetState.signingKeyLabel(): String {
+    val source = if (usingImportedKey) "공용 키(가져옴)" else "기기 기본 키"
+    return "${publicKeyFingerprint ?: "미확인"} · $source"
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -88,6 +95,7 @@ internal fun FleetSettingsSection(state: DiagnosticState, actions: AppActions) {
     // 민감 입력은 RAM 전용으로 보관하고 화면 이탈 시 즉시 지운다.
     val clientIdField = remember { TextFieldState() }
     val clientSecretField = remember { TextFieldState() }
+    val signingPem = remember { TextFieldState() }
     val domainField = remember(fleet.domain) { TextFieldState(fleet.domain.orEmpty()) }
     var selectedRegion by remember(fleet.region) { mutableStateOf(fleet.region) }
     var invalid by remember { mutableStateOf(false) }
@@ -97,6 +105,7 @@ internal fun FleetSettingsSection(state: DiagnosticState, actions: AppActions) {
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_DESTROY) {
+                signingPem.clearText()
                 clientIdField.clearText()
                 clientSecretField.clearText()
                 editing = false
@@ -105,13 +114,14 @@ internal fun FleetSettingsSection(state: DiagnosticState, actions: AppActions) {
         lifecycle.addObserver(observer)
         onDispose {
             lifecycle.removeObserver(observer)
+            signingPem.clearText()
             clientIdField.clearText()
             clientSecretField.clearText()
         }
     }
 
     ModalBottomSheet(
-        onDismissRequest = { if (!pending) editing = false },
+        onDismissRequest = { signingPem.clearText(); if (!pending) editing = false },
         containerColor = Carbon,
         scrimColor = Color.Black.copy(alpha = .7f),
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -142,9 +152,7 @@ internal fun FleetSettingsSection(state: DiagnosticState, actions: AppActions) {
                 style = MaterialTheme.typography.bodySmall,
                 color = SecondaryText,
             )
-            fleet.publicKeyFingerprint?.let { fp ->
-                Text("앱 공개키 지문: $fp", style = MaterialTheme.typography.bodySmall, color = SecondaryText)
-            }
+            Text("앱 공개키 지문: ${fleet.signingKeyLabel()}", style = MaterialTheme.typography.bodySmall, color = SecondaryText)
             if (!canEdit && !pending) {
                 Text(
                     "음성 대기 종료 후 잠금 해제 상태에서 변경해 주세요.",
@@ -293,6 +301,54 @@ internal fun FleetSettingsSection(state: DiagnosticState, actions: AppActions) {
                 ) { Text("가상 키 등록") }
             }
 
+            RelayDivider(start = 0, end = 0)
+            Text("공용 서명 개인키 가져오기 (MCP 공유)", style = MaterialTheme.typography.titleMedium)
+            Text("P-256 개인키 PEM을 붙여넣으세요. 적용 후 차량에 등록한 공개키와 지문을 대조하세요.",
+                style = MaterialTheme.typography.bodySmall, color = SecondaryText)
+            val keyEditable = canEdit && !state.diagnosticQueryRunning
+            BasicSecureTextField(
+                state = signingPem,
+                enabled = keyEditable,
+                textObfuscationMode = TextObfuscationMode.Hidden,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = PrimaryText),
+                cursorBrush = SolidColor(CoolBlue),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                    .semantics { contentDescription = "Fleet 서명 개인키 PEM" }
+                    .border(1.dp, if (keyEditable) CoolBlue else Hairline, MaterialTheme.shapes.medium)
+                    .padding(14.dp),
+            )
+            if (fleet.signingKeyFailed || signingPem.text.length > FleetSigningPem.MAX_SIZE) {
+                Text("서명 키 확인 실패 · PEM 형식과 키를 확인해 주세요.",
+                    style = MaterialTheme.typography.bodySmall, color = Coral)
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    enabled = keyEditable && signingPem.text.length in 1..FleetSigningPem.MAX_SIZE,
+                    onClick = {
+                        val text = signingPem.text
+                        val bytes = ByteArray(text.length) { i ->
+                            val code = text[i].code
+                            if (code <= 127) code.toByte() else 0
+                        }
+                        signingPem.clearText()
+                        copiedNotice = null
+                        actions.changeFleetSigningKey(bytes)
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text(if (fleet.signingKeyPending) "키 적용 중" else "개인키 가져오기") }
+                if (fleet.usingImportedKey) {
+                    TextButton(
+                        enabled = keyEditable,
+                        onClick = {
+                            signingPem.clearText()
+                            copiedNotice = null
+                            actions.changeFleetSigningKey(null)
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("기기 기본 키로 복원") }
+                }
+            }
+
             FlowRow(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -319,7 +375,7 @@ internal fun FleetSettingsSection(state: DiagnosticState, actions: AppActions) {
                     ) { Text("설정 초기화", color = Coral) }
                 }
                 TextButton(
-                    onClick = { editing = false },
+                    onClick = { signingPem.clearText(); editing = false },
                     enabled = !pending,
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) { Text("닫기") }

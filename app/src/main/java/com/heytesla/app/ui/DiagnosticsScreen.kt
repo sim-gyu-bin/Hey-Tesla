@@ -258,7 +258,7 @@ private fun FleetStatusDiagnostics(state: DiagnosticState, actions: AppActions) 
             DetailRow("로그인 상태", state.fleet.authStatus.name, technical = true)
             FleetGrantedScopes(state.fleet.grantedScopes)
             DetailRow("도메인 / 리전", "${state.fleet.domain ?: "-"} / ${state.fleet.region.name}")
-            DetailRow("가상 키 지문", state.fleet.publicKeyFingerprint ?: "미생성", technical = true)
+            DetailRow("앱 공개키 지문", state.fleet.signingKeyLabel(), technical = true)
             DetailRow("네트워크 검증", if (state.networkValidated) "온라인" else "오프라인",
                 valueColor = if (state.networkValidated) AppSuccessColor else AppWarningColor)
             state.fleet.lastLatencyMs?.let { DetailRow("최근 명령 지연", "${it}ms") }

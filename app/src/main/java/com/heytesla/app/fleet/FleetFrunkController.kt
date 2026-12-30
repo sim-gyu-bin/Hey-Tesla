@@ -58,6 +58,23 @@ internal class FleetFrunkController(
     @Volatile
     private var fleetApi: TeslaFleetApi? = null
 
+    private fun invalidateKeySession(): Boolean {
+        fleetApi = null
+        return sessionCacheStore.save(null)
+    }
+
+    suspend fun changeSigningKey(pem: ByteArray?) {
+        try {
+            commandMutex.withLock {
+                synchronized(this@FleetFrunkController) {
+                    virtualKeyStore.replace(pem, ::invalidateKeySession)
+                }
+            }
+        } finally {
+            pem?.fill(0)
+        }
+    }
+
     private fun api(): TeslaFleetApi = fleetApi ?: synchronized(this) {
         fleetApi ?: TeslaFleetApi.newInstance(
             clientPublicKey = virtualKeyStore.publicKeyDerBytes(),
@@ -269,10 +286,7 @@ internal class FleetFrunkController(
         ) {
             result = sendFront(nowMs())
             if (result.exceptionOrNull().isResyncFault()) {
-                synchronized(this@FleetFrunkController) {
-                    fleetApi = null
-                    sessionCacheStore.save(null)
-                }
+                synchronized(this@FleetFrunkController) { invalidateKeySession() }
             }
         }
 

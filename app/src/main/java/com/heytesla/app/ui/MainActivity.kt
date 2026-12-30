@@ -112,6 +112,7 @@ class MainActivity : ComponentActivity() {
         canEditFleetConfig = runtime::canEditFleetConfig,
         saveFleetConfig = runtime::saveFleetConfig,
         copyFleetPublicKey = ::copyFleetPublicKey,
+        changeFleetSigningKey = runtime::changeFleetSigningKey,
         startFleetLogin = ::startFleetLogin,
         logoutFleet = runtime::logoutFleet,
         registerFleetPartnerDomain = runtime::registerFleetPartnerDomain,

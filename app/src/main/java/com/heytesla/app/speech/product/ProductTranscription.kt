@@ -119,8 +119,14 @@ internal class ProductTranscription(
             commitAt = now()
             if (!safeForFullLive) fallback = VoiceFallback.TAIL_ACTIVE
             else if (!stopped() && commitAt - onset in 0 until FrunkVoicePolicy.COMMAND_MS) {
-                // session.updated가 아직 없으면 기다리거나 뒷부분만 다시 전송하지 않는다.
                 committed = live.commit(buffer)
+                if (!committed && live.failure == null && !canceled()) {
+                    val waitMs = minOf(1_500L, FrunkVoicePolicy.COMMAND_MS - (now() - onset))
+                    if (withTimeoutOrNull(waitMs) { live.awaitReady() } == true && !canceled()) {
+                        commitAt = now()
+                        committed = live.commit(buffer)
+                    }
+                }
             }
         }
         if (verified) return Review.Verified

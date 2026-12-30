@@ -150,7 +150,7 @@ class TeslaVoiceLiveE2ETest {
                         pcm[i + 1] = (sample shr 8).toByte()
                     }
                     var safe: Boolean? = null
-                    check(!buffer.verifyForLive(vad) { safe = it })
+                    check(!kotlinx.coroutines.runBlocking { buffer.verifyForLive(vad) { safe = it } })
                     check(buffer.guardReason == Guard.INTERNAL_GAP && safe == (level < 1000)) { "RMS=$level" }
                     check(pcm.all { it == 0.toByte() })
                 } finally {

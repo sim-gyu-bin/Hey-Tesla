@@ -57,6 +57,10 @@ internal class SyntheticLiveSocket(
         opened.complete(Unit)
         return this
     }
+    fun finishHandshake() {
+        events.onOpen(this, Response.Builder().request(request()).protocol(Protocol.HTTP_1_1)
+            .code(101).message("synthetic").build())
+    }
     private fun event(type: String, body: JSONObject = JSONObject()) =
         events.onMessage(this, body.put("type", type).toString())
     fun completed(id: String = "turn") = event("conversation.item.input_audio_transcription.completed",
@@ -363,6 +367,49 @@ class ProductTranscriptionTest {
         assertNull(t.buffer.pcm)
         assertTrue(original.all { it == 0.toByte() })
         t.route.close()
+    }
+
+    @Test fun shortGuardedTurnWaitsForSessionThenCommitsWholeRecordingOnce() = runBlocking {
+        for (expired in listOf(false, true)) {
+            val turn = SyntheticVoiceTurn(SyntheticLiveSocket(mode = "not-ready"))
+            turn.capture(this, ProductVoiceGuardReason.INTERNAL_GAP)
+            val original = checkNotNull(turn.buffer.pcm)
+            val pending = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                turn.route.review(turn.buffer, turn) { _, _ -> error("unexpected local decode") }
+            }
+            assertFalse(pending.isCompleted)
+            assertEquals(0, turn.socket.commits)
+            if (expired) turn.elapsed = requireNotNull(turn.buffer.startedAt) + 10_000
+            turn.socket.finishHandshake()
+            val outcome = pending.await()
+            if (expired) {
+                assertEquals(ProductTranscription.Review.Rejected, outcome)
+                assertEquals(0, turn.socket.commits)
+            } else {
+                assertEquals(VoiceEngine.OPENAI_LIVE, turn.route.engine)
+                assertNull(turn.route.fallback)
+                assertEquals(1, turn.socket.commits)
+                assertTrue(turn.fullAudioMatches())
+                assertEquals(SpeechCommandPhrases.displaySentence,
+                    (outcome as ProductTranscription.Review.FullAudio).result.text)
+            }
+            assertTrue(original.all { it == 0.toByte() })
+            turn.route.close()
+        }
+    }
+
+    @Test fun cancellationDuringGuardedHandshakeWipesPcmAndCannotCommit() = runBlocking {
+        val turn = SyntheticVoiceTurn(SyntheticLiveSocket(mode = "not-ready"))
+        turn.capture(this, ProductVoiceGuardReason.TRAILING_ABSOLUTE_LEVEL)
+        val original = checkNotNull(turn.buffer.pcm)
+        val pending = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { turn.review() }
+        assertFalse(pending.isCompleted)
+        turn.stopped = true
+        turn.route.abort()
+        assertEquals(ProductTranscription.Review.Rejected, pending.await())
+        assertTrue(original.all { it == 0.toByte() })
+        assertEquals(0, turn.socket.commits)
+        turn.route.close()
     }
 
     @Test fun guardedFailuresWithoutBackupNeverReuseEarlyPcm() = runBlocking {

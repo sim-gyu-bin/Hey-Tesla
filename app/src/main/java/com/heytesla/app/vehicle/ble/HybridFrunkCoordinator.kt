@@ -1,6 +1,7 @@
 package com.heytesla.app.vehicle.ble
 
 import android.content.Context
+import com.heytesla.app.fleet.BleDiscovery
 import com.heytesla.app.fleet.FleetCommandResult
 import com.heytesla.app.fleet.FleetFrunkController
 import com.heytesla.app.fleet.FleetVehicleSnapshot
@@ -14,6 +15,7 @@ import kotlinx.coroutines.withTimeout
 internal class BleAttempt(private val now: () -> Long, private val current: () -> Boolean) {
     private val started = now()
     var stage = "BLE_CONNECT_FAILED"
+    var discovery: BleDiscovery? = null
     var snapshot: FleetVehicleSnapshot? = null
         private set
     var dispatched = false
@@ -84,8 +86,7 @@ internal class BleAttempt(private val now: () -> Long, private val current: () -
 
 internal suspend fun oneShotFrunk(context: Context, vin: String, now: () -> Long, attempt: BleAttempt,
     fleetRead: (suspend () -> FleetVehicleSnapshot?)?): FleetCommandResult = withContext(Dispatchers.IO) {
-    AndroidBleLink(context, attempt).use { link ->
-        val key = link.connect(vin, TeslaBleKeyStore())
+    AndroidBleLink.connect(context, vin, TeslaBleKeyStore(), attempt) { link, key ->
         attempt.stage = "BLE_SESSION_FAILED"
         TeslaBleKeySession(link, key, vin, now).use { session ->
             attempt.authorize(session.status(), {

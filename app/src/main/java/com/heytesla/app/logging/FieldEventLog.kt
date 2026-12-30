@@ -904,6 +904,7 @@ internal object FieldJson {
             val outcome = record.fleetOutcome
             append(",\"fleet\":{\"reason\":").append(outcome.reason?.let(::quote) ?: "null")
             outcome.route?.let { append(",\"route\":").append(quote(it.name)) }
+            outcome.discovery?.let { append(",\"discovery\":").append(quote(it.name)) }
             outcome.elapsedMs?.let { append(",\"elapsedMs\":").append(it.coerceAtLeast(0)) }
             outcome.snapshot?.let { snapshot ->
                 append(",\"onlineState\":").append(snapshot.onlineState?.let(::quote) ?: "null")

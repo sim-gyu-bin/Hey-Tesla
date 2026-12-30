@@ -127,6 +127,7 @@ internal class VehicleVinUiTestHost(
         canEditFleetConfig = runtime::canEditFleetConfig,
         saveFleetConfig = runtime::saveFleetConfig,
         copyFleetPublicKey = { false },
+        changeFleetSigningKey = runtime::changeFleetSigningKey,
         startFleetLogin = { forbidden() },
         logoutFleet = { forbidden() },
         registerFleetPartnerDomain = { forbidden() },

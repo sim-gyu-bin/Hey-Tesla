@@ -104,7 +104,7 @@ internal class ProductUtteranceBuffer(private val vad: ProductVad) {
     }
 
     /** 실제 입력 부족(EOF 포함)은 거절한다. 앱에서는 AudioRecord 해제 확인 후에만 호출한다. */
-    fun verify(): Boolean = verify(null)
+    fun verify(): Boolean = verify(forLive = false) {}
 
     private var backupWindow = false
     private var retainForReview = false
@@ -122,13 +122,13 @@ internal class ProductUtteranceBuffer(private val vad: ProductVad) {
         }
     }
 
-    /** 후행 관측까지 모두 확보된 두 종류만 동기 백업 가능. 콜백 반환·예외 모두 즉시 소거한다. */
-    fun verifyForLive(owner: ProductVad, sendFull: (tailQuiet: Boolean) -> Unit): Boolean {
+    /** 연결 대기 중에도 이 턴만 PCM을 소유한다. 반환·취소·예외 시 백업 허용 구간 밖의 PCM은 소거한다. */
+    suspend fun verifyForLive(owner: ProductVad, sendFull: suspend (tailQuiet: Boolean) -> Unit): Boolean {
         check(owner === vad && status == Status.OBSERVED)
-        return verify(sendFull)
+        return verify(forLive = true) { sendFull(it) }
     }
 
-    private fun verify(sendFull: ((Boolean) -> Unit)?): Boolean {
+    private inline fun verify(forLive: Boolean, sendFull: (Boolean) -> Unit): Boolean {
         when (status) {
             Status.OBSERVED -> {
                 guardReason = requireNotNull(guard).rejection(requireNotNull(pcm), vad, window)
@@ -137,7 +137,7 @@ internal class ProductUtteranceBuffer(private val vad: ProductVad) {
                 } else {
                     status = Status.REJECTED
                     try {
-                        if (sendFull != null && guardReason != ProductVoiceGuardReason.TAIL_OBSERVATION_INCOMPLETE) {
+                        if (forLive && guardReason != ProductVoiceGuardReason.TAIL_OBSERVATION_INCOMPLETE) {
                             bytes = observedBytes
                             val quiet = requireNotNull(guard).tailQuiet(requireNotNull(pcm), vad, window)
                             backupWindow = quiet && (guardReason == ProductVoiceGuardReason.INTERNAL_GAP ||

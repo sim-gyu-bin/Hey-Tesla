@@ -38,6 +38,7 @@ import com.heytesla.app.fleet.FleetUsageMeter
 import com.heytesla.app.fleet.PreferencesFleetUsageStore
 import com.heytesla.app.fleet.FleetVehicleSnapshot
 import com.heytesla.app.fleet.FleetVirtualKeyStore
+import com.heytesla.app.fleet.FleetImportedKeyStore
 import com.heytesla.app.fleet.PartnerRegistrationResult
 import com.heytesla.app.fleet.VehicleCommandIntent
 import com.heytesla.app.fleet.FleetDiagnosticOutcome
@@ -251,7 +252,7 @@ class DiagnosticRuntime private constructor(
     private val hapticPreference = app.hapticPreference(fieldMarkerName)
     private val wakeWordPreference = app.wakeWordPreference(fieldMarkerName)
     private val voiceKeys = if (productionStores) OpenAiKeyStore(app) else null
-    private val fleetVirtualKeyStore = FleetVirtualKeyStore()
+    private val fleetVirtualKeyStore = FleetVirtualKeyStore(if (productionStores) FleetImportedKeyStore(app) else null)
     private val fleetConfigStore = if (productionStores) FleetConfigStore(app) else null
     private val fleetTokenStore = if (productionStores) FleetTokenStore(app) else null
     private val fleetSessionCacheStore = if (productionStores) FleetSessionCacheStore(app) else null
@@ -487,6 +488,8 @@ class DiagnosticRuntime private constructor(
                         usage = fleetUsage.snapshot(),
                         virtualKeyReady = keyReady,
                         publicKeyFingerprint = fingerprint,
+                        usingImportedKey = fleetVirtualKeyStore.usingImportedKey,
+                        signingKeyFailed = productionStores && !keyReady,
                         domain = config?.domain,
                         region = config?.region ?: current.fleet.region,
                     ),
@@ -511,10 +514,46 @@ class DiagnosticRuntime private constructor(
     )
 
     internal fun canEditFleetConfig(): Boolean = fleetConfigStore != null && activityVisible &&
-        productVoiceLease == null && !fleetCommandRunning &&
+        productVoiceLease == null && !fleetCommandRunning && !state.value.fleet.signingKeyPending &&
         state.value.fleet.configStatus != FleetConfigStatus.CHECKING &&
         state.value.fleet.configStatus != FleetConfigStatus.SAVING &&
         app.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false
+
+    internal fun changeFleetSigningKey(pem: ByteArray?) {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        val controller = fleetController
+        if (controller == null || !canEditFleetConfig() || state.value.diagnosticQueryRunning) {
+            pem?.fill(0)
+            update { it.copy(fleet = it.fleet.copy(signingKeyFailed = true)) }
+            return
+        }
+        update { it.copy(fleet = it.fleet.copy(signingKeyPending = true, signingKeyFailed = false)) }
+        scope.launch {
+            val fingerprint = try {
+                withContext(Dispatchers.IO) {
+                    controller.changeSigningKey(pem)
+                    fleetVirtualKeyStore.publicKeyFingerprint()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            } finally {
+                pem?.fill(0)
+            }
+            update {
+                val fleet = it.fleet
+                it.copy(fleet = fleet.copy(
+                    signingKeyPending = false,
+                    signingKeyFailed = fingerprint == null,
+                    virtualKeyReady = fingerprint != null || fleet.virtualKeyReady,
+                    usingImportedKey = fleetVirtualKeyStore.usingImportedKey,
+                    publicKeyFingerprint = fingerprint ?: fleet.publicKeyFingerprint,
+                    partnerRegistrationStatus = if (fingerprint != null) null else fleet.partnerRegistrationStatus,
+                ))
+            }
+        }
+    }
 
     internal fun saveFleetConfig(config: FleetConfig?): Boolean {
         check(Looper.myLooper() == Looper.getMainLooper())
@@ -557,7 +596,7 @@ class DiagnosticRuntime private constructor(
         return true
     }
 
-    internal fun fleetPublicKeyPem(): String? = if (productionStores) {
+    internal fun fleetPublicKeyPem(): String? = if (productionStores && !state.value.fleet.signingKeyPending) {
         try {
             val pem = fleetVirtualKeyStore.publicKeyPem()
             val fp = fleetVirtualKeyStore.publicKeyFingerprint()
@@ -656,7 +695,8 @@ class DiagnosticRuntime private constructor(
 
     internal fun runDiagnosticVehicleQuery() {
         check(Looper.myLooper() == Looper.getMainLooper())
-        if (state.value.diagnosticQueryRunning || productVoiceLease != null || fleetCommandRunning) return
+        if (state.value.diagnosticQueryRunning || state.value.fleet.signingKeyPending ||
+            productVoiceLease != null || fleetCommandRunning) return
         val config = cachedFleetConfig
         val vin = vehicleVinSnapshot()
         val controller = fleetController
@@ -726,7 +766,7 @@ class DiagnosticRuntime private constructor(
         val s = state.value
         if (policy.current != null || microphone != null || s.speechDiagnosticActive) return "LEASE_UNAVAILABLE"
         if (!s.notificationListenerGranted && !s.bluetoothPermission) return "PROXIMITY_ACCESS_REQUIRED"
-        if (productionStores && !(s.bluetoothPermission && s.bluetoothScanPermission && s.fleet.bleKeyPresent == true)) {
+        if (productionStores && !(s.bluetoothPermission && s.fleet.bleKeyPresent == true)) {
             if (s.fleet.configStatus != FleetConfigStatus.READY) return "FLEET_CONFIG_REQUIRED"
             if (s.fleet.authStatus != FleetAuthStatus.SIGNED_IN) return "FLEET_LOGIN_REQUIRED"
         }
@@ -923,7 +963,7 @@ class DiagnosticRuntime private constructor(
     private fun onProximityEntered() {
         approachGeneration++
         val s = state.value
-        if (!s.serviceEnabled || !s.serviceActive) return
+        if (!s.serviceEnabled || !s.serviceActive || s.fleet.signingKeyPending) return
         if (app.getSystemService(android.app.UiModeManager::class.java)?.currentModeType ==
             android.content.res.Configuration.UI_MODE_TYPE_CAR) {
             endProximity()
@@ -1227,17 +1267,19 @@ class DiagnosticRuntime private constructor(
                         { controller.queryVehicleState(config, vin).getOrNull() }
                     } else null
                 var route = FrunkRoute.BLE_ONESHOT
-                val result = BleAttempt(::now, ::current).execute({ attempt ->
-                    oneShotFrunk(app, vin, ::now, attempt, read)
+                val attempt = BleAttempt(::now, ::current)
+                val result = attempt.execute({
+                    oneShotFrunk(app, vin, ::now, it, read)
                 }) { reason ->
                     if (controller == null || config == null) return@execute FleetCommandResult.Blocked(reason)
                     route = FrunkRoute.FLEET_FALLBACK
                     record("BLE_FALLBACK_TO_FLEET", fleetOutcome = FleetDiagnosticOutcome(reason,
-                        route = route, elapsedMs = now() - started))
+                        route = route, elapsedMs = now() - started, discovery = attempt.discovery))
                     if (!current() || vehicleVinSnapshot() != vin) FleetCommandResult.Blocked("COMMAND_CANCELED")
                     else controller.executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin, ::current)
                 }
-                val outcome = FleetDiagnosticOutcome(result.diagnostic.reason, result.diagnostic.snapshot, route, now() - started)
+                val outcome = FleetDiagnosticOutcome(result.diagnostic.reason, result.diagnostic.snapshot,
+                    route, now() - started, attempt.discovery)
                 update { it.copy(fleet = it.fleet.copy(lastRoute = route)) }
                 if (trialId != commandTrial || approachGeneration != generation) {
                     val code = when (result) {

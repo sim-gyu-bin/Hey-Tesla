@@ -231,7 +231,7 @@ private fun PermissionDetail(state: DiagnosticState, actions: AppActions) {
         actions = actions,
     )
     SettingsDetailContent {
-        RowNote("대기 중에는 스캔하지 않습니다. 명령을 확인한 뒤에만 차량을 검색하며, 권한이 없으면 Fleet API를 사용합니다.")
+        RowNote("명령 확인 후 연결된 기기를 먼저 확인합니다. 찾지 못하면 검색 권한이 있을 때만 차량을 검색합니다.")
     }
 }
 

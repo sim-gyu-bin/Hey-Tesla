@@ -101,11 +101,12 @@ class FleetVehicleSnapshot(
 
 /** 해당 요청에서 직접 관측한 상태만 연결한다. 조회 전 실패는 snapshot이 없다. */
 class FleetDiagnosticOutcome(reason: String?, val snapshot: FleetVehicleSnapshot? = null,
-    val route: FrunkRoute? = null, val elapsedMs: Long? = null) {
+    val route: FrunkRoute? = null, val elapsedMs: Long? = null, val discovery: BleDiscovery? = null) {
     val reason = reason?.let(::safeFleetReason)
 }
 
 enum class FrunkRoute { BLE_ONESHOT, FLEET_FALLBACK, FLEET }
+enum class BleDiscovery { CONNECTED_GATT, BLE_SCAN }
 
 data class FleetState(
     val configStatus: FleetConfigStatus = FleetConfigStatus.CHECKING,
@@ -113,6 +114,9 @@ data class FleetState(
     val grantedScopes: List<String> = emptyList(),
     val virtualKeyReady: Boolean = false,
     val publicKeyFingerprint: String? = null,
+    val usingImportedKey: Boolean = false,
+    val signingKeyPending: Boolean = false,
+    val signingKeyFailed: Boolean = false,
     val domain: String? = null,
     val region: TeslaFleetApi.Region = TeslaFleetApi.Region.NA_APAC,
     val stage: FleetStage = FleetStage.IDLE,

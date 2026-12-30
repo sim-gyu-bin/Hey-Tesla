@@ -616,6 +616,31 @@ class FleetFrunkControllerTest {
         assertEquals(1, wakes)
     }
 
+    @Test
+    fun signingKeyChangesInvalidateMemoryAndDiskSessionsBeforeNextHandshake() = runBlocking {
+        val device = appKeyPair
+        val aes = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        virtualKeyStore = FleetVirtualKeyStore(device, FleetImportedKeyStore(tempFolder.newFolder()) { aes })
+        val controller = newController()
+        var handshakes = 0
+        suspend fun send(expected: Int) {
+            server.dispatcher = vehicleDispatcher("P", onHandshake = { handshakes++ }, onFrunkCommand = {})
+            val result = controller.executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin)
+            assertTrue(result is FleetCommandResult.Acknowledged)
+            assertEquals(expected, handshakes)
+            assertTrue(!sessionStore.read().isNullOrBlank())
+        }
+        send(1)
+        appKeyPair = generateFull32ByteP256Pair()
+        controller.changeSigningKey(signingTestPem(appKeyPair.private.encoded))
+        assertTrue(sessionStore.read() == null)
+        send(2)
+        appKeyPair = device
+        controller.changeSigningKey(null)
+        assertTrue(sessionStore.read() == null)
+        send(3)
+    }
+
     private suspend fun seedSession() {
         server.dispatcher = vehicleDispatcher("P", onHandshake = {}, onFrunkCommand = {})
         val result = newController().executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin)

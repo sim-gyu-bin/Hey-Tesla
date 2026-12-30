@@ -23,6 +23,35 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HybridFrunkTest {
+    @Test fun connectedGattPrefersNameSkipsClassicAndScansOnlyAfterAllMisses() = runBlocking {
+        val calls = mutableListOf<String>()
+        suspend fun select(hit: String?) = selectBleLink(
+            connected = listOf("watch", "classic", "match", "other"),
+            classic = { it == "classic" },
+            nameMatches = { it == "match" },
+            probe = { device -> calls.add(device); device.takeIf { it == hit } },
+            scan = { calls.add("scan"); "scan" },
+        )
+        assertEquals("match", select("match"))
+        assertEquals(listOf("match"), calls)
+        calls.clear()
+        assertEquals("other", select("other"))
+        assertEquals(listOf("match", "watch", "other"), calls)
+        calls.clear()
+        assertEquals("scan", select(null))
+        assertEquals(listOf("match", "watch", "other", "scan"), calls)
+    }
+
+    @Test fun softwareScanAcceptsOnlyRecentConnectableMatchingAdvertisements() {
+        val now = 5_000_000_000L
+        assertTrue(matchesAdvertisement(now, now - 2_000_000_000L, true, "car", "car"))
+        assertTrue(matchesAdvertisement(now, now + 1, true, "car", "car"))
+        assertFalse(matchesAdvertisement(now, now - 2_000_000_001L, true, "car", "car"))
+        assertFalse(matchesAdvertisement(now, now, false, "car", "car"))
+        assertFalse(matchesAdvertisement(now, now, true, null, "car"))
+        assertFalse(matchesAdvertisement(now, now, true, "other", "car"))
+    }
+
     @Test fun advertisedNameAndFragmentedFrames() {
         assertEquals("Sc1f6ea8523102b1bC", TeslaBleAdvertisement.localName("0".repeat(17)))
         assertNull(TeslaBleAdvertisement.localName("invalid"))
