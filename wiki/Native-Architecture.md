@@ -1,10 +1,35 @@
 # Android 네이티브 아키텍처
 
-> 현재 아키텍처는 [v80 인증된 수면 상태의 단발 BLE 깨움](Tesla-Integration.md#v80-인증된-수면-상태의-단발-ble-깨움)과 [v78 검증 모델 연결](Tesla-Integration.md#v78-검증-모델-연결)을 따른다. 기존 v76/v78 본문과 UWB·좌표 역사 절은 당시 근거이며 제거된 클래스·경로의 현존 소스 목록이 아니다. 현재 버전·설치·저장 ON/OFF·실행검증 수치는 [기기 검증 단일 정본](Device-Validation.md#현재-소스설치검증-상태)에만 둔다. 최신 실행 결과는 기기 검증 정본을 따르며 실차는 미검증이고 v79 sleep 원인·실차 해결은 미확정이다.
->
-> 이 문서는 현재 구현과 과거 이력을 구분한다. v0.50 전환 당시 소스는 **`0.50.0-probe`**(`versionCode=50`)로, v47~v49의 로컬 Moonshine STT(sherpa-onnx)를 제거하고 앱이 캡처한 16 kHz mono PCM을 Android 내장 온디바이스 `SpeechRecognizer`(ko-KR)에 `EXTRA_AUDIO_SOURCE` 파이프·segmented session으로 전달한다. 후보 중 하나라도 정확히 일치하면 수락하고, 점수 미제공(0.0 등)은 신뢰도 게이트를 생략한다. P·HANDOFF·명령 시간·안전 동의 게이트는 그대로이며 STT 일치는 차량 제어 허가가 아니다. v0.50 기기 smoke·사용자 발화 정확도·실차 성공은 미검증이다. 과거 `0.1.0`~`0.4.0-probe`의 한국어 시험 문장 일치 2회·무음 대조 `NO_MATCH(7)`·취소·해제 기록은 당시 **Android 시스템 음성 인식기** 직접 경로의 결과이며 v0.50 PCM 파이프 경로의 인식 성능 근거가 아니다. 실제 사용자 발화·음향 조건·네트워크 차단·자동 호출어·차량 접근·잠금·주머니 합격과 구분하며 상세 근거는 [검증 기록](Device-Validation.md)에 남긴다.
+> [차량 연동 기준](Tesla-Integration.md#문서-상태와-범위) · [기기 검증 상태](Device-Validation.md#현재-소스설치검증-상태)
 
 [Wiki 홈](Home.md) · [요구사항](Requirements.md) · [상태 머신](State-Machine.md)
+
+## 근접 감지와 단발 BLE 제어
+
+- `:app`에서 Bolt SDK 3.1.5의 생성된 Protobuf 타입과 `protobuf-javalite`만 차량 통신에 사용한다. 차량 HTTP 클라이언트나 OAuth 콜백은 없다.
+- **`proximity/`**:
+  - `TeslaNotificationListener` (`NotificationListenerService`): Tesla 공식 앱(`com.teslamotors.tesla`)의 Phone Key 연결/해제 알림 변화만 비민감 분류(`TeslaNotificationParser`). 알림 원문 미저장·미로깅.
+  - `BluetoothAclReceiver` + `GattConnectionInspector`: `TRANSPORT_LE` ACL 이벤트 및 `getConnectedDevices(GATT)` 읽기 전용 보조 확인(차량 오디오 `TRANSPORT_BREDR` 무시, BLE 스캔 0회, `connectGatt` 0회).
+  - `ProximityCoordinator`: 1.5초 디바운스, 30초 이탈/완료 쿨다운, disarm/복원 시 과거 신호 미재생.
+- `BluetoothAclReceiver`는 차량 오디오 HFP/A2DP 연결을 탑승 종료 신호로 처리한다. 일반 이어폰·워치는 제외한다.
+- `AssistantService`와 `ProductMicrophoneService`가 음성 회차를 시작한다. `GeminiLiveStream` 연결 실패 또는 키 미등록 시 `ProductVoiceController`가 로컬 Silero와 Zipformer로 전환한다.
+- `vehicle/ble/`는 정확한 명령 확인과 오디오 정리 후에만 기존 GATT 후보를 확인한다. 필요할 때만 최대 4초 스캔한다. 인증된 차량 상태를 검사하고 단발 전송한다. 응답이 불명확해도 다시 보내지 않는다.
+
+## 과거 BLE 아키텍처 (v0.50–v0.101 역사 기록)
+
+> 아래 내용은 BLE 직접 제어 시점의 역사 기록이며 v1.0.0 현존 소스 목록이 아니다.
+
+## v99 음성 모델 수명
+
+- 등록 키와 검증된 인터넷이 있으면 연결별 프리로드에서 두 Silero VAD만 소유한다. 오프라인·미등록이면 Zipformer도 미리 연다. 실시간 전사 준비 실패가 확정되면 음성 수집과 병렬로 로컬 인식기를 준비한다. VAD는 이 로드를 기다리지 않는다. 로컬 인식과 다음 재대기는 같은 회차에서 한 번만 생성한 인식기를 공유하고, 종료 시 진행 중인 로드와 실제 해제를 기다린다.
+- 로컬 인식기는 `noBackupFilesDir/sherpa-zipformer-ko-v1/`의 모델·어휘 5개를 절대 경로로 열고 CPU 4스레드를 요청한다. 전개는 임시 파일을 원자 이동하고 크기 검증 뒤 완료 마커를 게시한다. 다음에는 마커와 크기가 맞으면 재사용한다. 전개 실패 시 APK 자산으로 읽되 JNI 생성 실패 뒤 다시 생성하지 않는다.
+- 음성 데이터나 네이티브 인식기를 회차 밖에 캐시하지 않는다. 취소·P 상실·시간 초과에는 먼저 봉인한다. 로드·디코드의 실제 반환과 생성한 자원의 정리 확인 전에는 명령이나 예약을 넘기지 않는다. 로컬을 열지 않았다면 두 VAD만 해제하며 생성·정리 불명은 재시작 전까지 차단한다.
+
+## v95 공존 경계
+
+- AltBeacon의 원시 이름 필터만 `LOW_POWER`로 등록한다. 단건과 배치 모두 연결 가능한 결과만 남긴다. 최초 광고는 접근 후보일 뿐이다. 같은 스캔에서 원 수신 시각 차이가 4초 이상인 새 광고를 받아야 스캔 정지 확인과 연결 소유권·권한·동의 검사를 거친다. 실제 스캔 중 10초간 유효 광고가 없으면 만료한다. 연결을 위한 스캔 중단 시간은 이탈이 아니다.
+- 초기 연결 8초는 서비스 한정이며 동일 핸들 재시도도 기한을 갱신하지 않는다. 미접수 `201`은 같은 조각에만 100·250ms 추가 대기를 허용한다. 쓰기 중 조립이 끝난 응답은 활성 HELLO/STATUS의 도메인·경로와 대조한다. 알려진 다른 도메인 또는 같은 도메인의 다른 16바이트 경로만 조기 제외한다. 등록·모호한 응답은 기존 처리로 넘기고 큐 한도 8개/8192바이트, 서명·인증·수신 시각을 유지한다.
+- 후행 검사 실패는 내부 공백, 후행 상대/절대 음량, 보조 Silero 다중 구간/미감지, 관측 부족을 구분한다. 240ms 공백, 보조 224ms 종료, 상대 기준 `max(200, p90 × 0.25)`, 절대 RMS 1000·1초 관측을 유지한다. 일반 로그에는 비민감 거절 코드만 추가하고 제품 PCM·원문은 남기지 않는다. 전용 결과의 `reason`도 같은 코드를 사용한다.
 
 ## 기능별 실제 소스구조
 
@@ -195,7 +220,7 @@ React Native나 JavaScript 브리지는 사용하지 않는다. UI, 권한, Andr
 | `SessionPolicy.kt` | 수동 마이크·명시 음성 진단의 단일 세션·만료·명시 해제, 서비스 요청 토큰 정책. 이전 START·STOP·finish가 새 소유권을 변경하지 못하게 함 |
 | `BleProbeState.kt` | 서비스 GATT·공유 실행/결과·정리 상태. 과거 UWB 실행 허가와 무관 |
 | `BleFieldConfig.kt` / `BleFieldTrialPolicy.kt` | 고정 로그 메타데이터와 현재 서비스의 새 정확 광고·한 접근 한 회차·CDM/BT shadow·native pause/close/lease·후보/세대 봉인. v60 초기133 내부1회 복구는 새 회차 재시도가 아님 |
-| `BleSupplementalScanner.kt` / `BleScanReceiver.kt` / `BleScanTarget.kt` / `TeslaBleAdvertisement.kt` | AltBeacon 2.21.2 raw-scan 어댑터·정확 OS 필터·원 timestamp·세대 봉인. connectedDevice FGS이며 receiver의 이전 PendingIntent는 고아 정리 전용 |
+| `BleSupplementalScanner.kt` / `BleScanReceiver.kt` / `BleScanTarget.kt` / `TeslaBleAdvertisement.kt` | AltBeacon 2.22.0 raw-scan 어댑터·정확 OS 필터·원 timestamp·세대 봉인. connectedDevice FGS이며 receiver의 이전 PendingIntent는 고아 정리 전용 |
 | `BleEventEvidence.kt` / `BleTrialSummary.kt` / `TeslaApproachReadSummary.kt` / `FieldEventLog.kt` | 비민감 BLE·과거 BODY/DRIVE·로그 근거 보존. 미관측 null·식별자/키/RX 원문 미기록과 과거 스키마 해석 유지 |
 | `UnsupportedRecognitionService.kt` | Android 비서 등록에 필수인 인식 서비스. 인식·지원 검사에는 명시적 비지원 오류를 반환하고 캡처·모델 다운로드·외부 인식을 시작하지 않음 |
 | `SessionPolicyTest.kt` | 수동/진단 lease의 배타 예약·원 deadline·낡은 finish 거절·명시 해제 경계. 실제 오디오·OS 동작 검증의 대체물이 아님 |
@@ -304,10 +329,12 @@ v42 당시 소스·기기 설치는 `versionCode=42` / `0.42.0-probe`였다. 화
 
 ### v27 AltBeacon 배포 소스 전환
 
-- [AltBeacon 2.21.2 Maven 배포본](https://repo.maven.apache.org/maven2/org/altbeacon/android-beacon-library/2.21.2/)을 `:altbeacon`으로 고정했다. sources SHA-256 `5973dadd84879d6eb6e8b2e8c72e8b3ba0e49e8ab291ac75712a4fadcb8f79c3`, AAR SHA-256 `da1ff7986f672b56c902775a7c2659e7ea78bb1ac3f11c8515d2e2860e8804b5`. Apache LICENSE/NOTICE와 AAR의 거리 모델 리소스를 보존한다. Tesla RSSI를 정확한 거리로 변환하는 기능을 추가한 것은 아니다.
-- `BeaconManager.java`의 exclusive `setRawScanFilters`/`setRawScanCallback`, `CycledLeScannerForLollipop.java`의 native ScanResult/세대/시작·정지·오류 전달, 신규 `RawScanCallback.java`만 Tesla 입력 어댑터다. `PermissionsInspector.kt`는 compileSdk 36 nullable 필드를 처리하는 호환 수정이다. 이후 버전 갱신 때 이 네 파일과 OS 필터·timestamp 경로를 대조한다. stock 공개 API라고 설명하지 않는다.
+- 현재 `:altbeacon`은 [AltBeacon 2.22.0 Maven 배포본](https://repo.maven.apache.org/maven2/org/altbeacon/android-beacon-library/2.22.0/) 기준이다. sources SHA-256 `acea12373782ea6659969fb02168281c9cc21d332a9866ba837b032b541161f6`, AAR SHA-256 `bc824f132ba08b753e8ab0307ea677fdada3302aab9d3f7c601fca17a0778d87`. Apache LICENSE/NOTICE, 거리 모델 및 알림 채널 리소스를 포함한다.
+- `BeaconManager`의 전용 필터와 `RawScanCallback`, `CycledLeScannerForLollipop`의 원본 광고·세대·시작/정지/오류 전달은 로컬 패치다. `PermissionsInspector`는 2.22.0 원본의 Android 12 이상 `BLUETOOTH_SCAN` 선언 검사와 nullable flags 처리를 사용한다. 앱의 런타임 권한·위치 서비스 검사는 별도다.
 - `NonBeaconLeScanCallback`의 콜백 도착 시각을 원 수신 시각으로 위장하지 않는다. native OS 필터를 비콘 manufacturer/service-data 필터 대신 정확한 Tesla 이름/선택 주소로 대체한다. 가짜 parser·무필터 OR fallback·MAC 고정·GATT UUID 광고 포함 가정은 없다.
-- **v27 당시** `ForegroundServiceScanStrategy`가 `BeaconService`의 location FGS·알림102·스캐너를 소유했고 보조 스캔 중 `ObservationService`는 bound-only CDM/정책/GATT 소유자였다. 이는 v55~v65의 실제 connectedDevice-only나 v66의 좌표 lease type ACK 계약과 구분한다. `MainActivity`의 foreground/background 전달·기본 스캔 기간1,100ms/30,000ms·무선 모드·`longScanForcingEnabled=false` 및 두 betweenScanPeriod0ms·IntentScanStrategy 비병행 계약은 유지한다.
+- v27 당시의 location FGS와 달리 현재 `BeaconService`는 Manifest와 `startForeground` 양쪽 모두 `connectedDevice`다. `NotificationSource.NEW`로 앱이 구성한 알림 102를 사용한다. `ObservationService`는 같은 ID의 상태와 중지 동작을 관리한다.
+- 전경 1,100ms·배경 30,000ms, 대기 0ms, `LOW_POWER` 비배치 스캔이다. Android 17 배치·Intent 스캔은 병행하지 않는다. `longScanForcingEnabled=true`로 다음 주기 종료가 연속 4분을 넘길 때 갱신한다. 갱신은 같은 세대 안에서 진행하며 접근·4초 양보를 초기화하지 않는다. 갱신 중 정지 실패 시 재등록하지 않으며, 주기 종료를 GATT용 정지 확인으로 사용하지 않는다.
+- 재등록 공백은 회차 종료 후 이탈 대기 시간에 넣지 않는다. 연결 전 광고 유효기간은 공백만큼 연장하지 않으며 재등록 전에 수신된 늦은 결과는 거절한다. `Settings`의 알림 전략 비교에도 알림 출처를 포함한다.
 - binding 수락과 native 스캔 등록은 구분한다. FGS 미실행/fallback을 실패로 드러내고 소비자를 해제한다. GATT pause·최종 stop은 SDK stop 무예외 반환 이후에만 진행하며 이는 RF ACK가 아니다. native callback은 등록 시점 세대로 캡처해 이전 결과로 새 후보를 되살리지 않는다.
 - 신규 로그만 512KiB×4·큐 512로 순환하며 로그 실패는 감지 중지에서 분리한다. 복원은 ON 설정·VIN·권한을 다시 확인하고 새 후보로 시작한다. ApplicationExitInfo의 USER_REQUESTED는 kill-background/force-stop을 공개 사유만으로 세분할 수 없어 자동 복원을 보수적으로 억제한다.
 

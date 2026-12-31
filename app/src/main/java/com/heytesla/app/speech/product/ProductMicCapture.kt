@@ -18,7 +18,36 @@ internal data class ProductCaptureResult(
     val failure: String?,
     val microphoneReleased: Boolean,
     val cleanupConfirmed: Boolean,
+    val peakRms: Int?,
 )
+
+// 비차단 read가 잘게 나뉘어도 20ms 단위로 계산한다. PCM은 별도로 보관하지 않는다.
+internal class CapturePeakRms {
+    private var samples = 0
+    private var squares = 0L
+    private var peakSquares = 0L
+    private var hasFrame = false
+
+    fun accept(pcm: ByteArray, count: Int) {
+        for (i in 0 until count step 2) {
+            val sample = ProductUtteranceBuffer.sample(pcm, i)
+            squares += sample * sample
+            if (++samples == ProductUtteranceBuffer.CHUNK_BYTES / 2) {
+                peakSquares = maxOf(peakSquares, squares)
+                hasFrame = true
+                samples = 0
+                squares = 0L
+            }
+        }
+    }
+
+    fun value(): Int? {
+        if (!hasFrame && samples == 0) return null
+        val full = peakSquares.toDouble() / (ProductUtteranceBuffer.CHUNK_BYTES / 2)
+        val tail = if (samples == 0) 0.0 else squares.toDouble() / samples
+        return kotlin.math.sqrt(maxOf(full, tail)).toInt()
+    }
+}
 
 /** 하나의 AudioRecord로 무기한 idle을 기다린다. 반환 시에는 callback·AudioRecord 해제를 모두 시도했다. */
 internal object ProductMicCapture {
@@ -28,7 +57,26 @@ internal object ProductMicCapture {
         utterance: ProductUtteranceBuffer,
         now: () -> Long,
         stopped: AtomicReference<String?>,
+        beforeStart: suspend () -> Boolean,
         onListening: suspend () -> Unit,
+    ): ProductCaptureResult = record(context, audioManager, now, stopped, beforeStart, onListening) { chunk, count, at ->
+        val status = utterance.append(chunk, count, at)
+        when (status) {
+            ProductUtteranceBuffer.Status.OBSERVED -> true
+            ProductUtteranceBuffer.Status.TRUNCATED -> stopped.compareAndSet(null, ProductVoiceSession.TRUNCATED)
+            ProductUtteranceBuffer.Status.CLOCK_REVERSED -> stopped.compareAndSet(null, "PRODUCT_VOICE_CLOCK_REVERSED")
+            else -> false
+        }
+    }
+
+    suspend fun record(
+        context: Context,
+        audioManager: AudioManager?,
+        now: () -> Long,
+        stopped: AtomicReference<String?>,
+        beforeStart: suspend () -> Boolean,
+        onListening: suspend () -> Unit,
+        consume: (ByteArray, Int, Long) -> Boolean,
     ): ProductCaptureResult = withContext(Dispatchers.IO) {
         var record: AudioRecord? = null
         var callback: AudioManager.AudioRecordingCallback? = null
@@ -38,6 +86,7 @@ internal object ProductMicCapture {
         var cleanupConfirmed = true
         var failure: String? = null
         val chunk = ByteArray(ProductUtteranceBuffer.CHUNK_BYTES)
+        val peak = CapturePeakRms()
         try {
             safetyReason(context, audioManager)?.let { stopped.compareAndSet(null, it) }
             if (stopped.get() == null) {
@@ -46,7 +95,7 @@ internal object ProductMicCapture {
                 check(minimum > 0)
                 microphoneReleased = false
                 val audio = AudioRecord.Builder()
-                    .setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+                    .setAudioSource(MediaRecorder.AudioSource.MIC)
                     .setAudioFormat(AudioFormat.Builder().setSampleRate(ProductUtteranceBuffer.RATE)
                         .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
@@ -67,7 +116,9 @@ internal object ProductMicCapture {
                 callbackMayBeRegistered = true
                 audio.registerAudioRecordingCallback(context.mainExecutor, observer)
                 safetyReason(context, audioManager)?.let { stopped.compareAndSet(null, it) }
-                if (stopped.get() == null) {
+                if (stopped.get() == null && beforeStart() &&
+                    safetyReason(context, audioManager)?.also { stopped.compareAndSet(null, it) } == null &&
+                    stopped.get() == null) {
                     audio.startRecording()
                     check(audio.recordingState == AudioRecord.RECORDSTATE_RECORDING)
                     if (audio.activeRecordingConfiguration?.isClientSilenced == true) {
@@ -85,36 +136,15 @@ internal object ProductMicCapture {
                             }
                         }
                         if (stopped.get() != null) break
-                        when (utterance.checkTime(observedAt)) {
-                            ProductUtteranceBuffer.Status.TRUNCATED -> {
-                                failure = "PRODUCT_VOICE_UTTERANCE_TRUNCATED"
-                                break
-                            }
-                            ProductUtteranceBuffer.Status.CLOCK_REVERSED -> {
-                                failure = "PRODUCT_VOICE_CLOCK_REVERSED"
-                                break
-                            }
-                            else -> Unit
-                        }
                         val count = audio.read(chunk, 0, chunk.size, AudioRecord.READ_NON_BLOCKING)
                         if (count < 0 || count % 2 != 0) {
                             failure = "AUDIO_READ_FAILED"
                             break
                         }
-                        val status = utterance.append(chunk, count, now())
+                        peak.accept(chunk, count)
+                        if (stopped.get() != null || consume(chunk, count, now())) break
                         chunk.fill(0)
-                        when (status) {
-                            ProductUtteranceBuffer.Status.COMPLETE -> break
-                            ProductUtteranceBuffer.Status.TRUNCATED -> {
-                                failure = "PRODUCT_VOICE_UTTERANCE_TRUNCATED"
-                                break
-                            }
-                            ProductUtteranceBuffer.Status.CLOCK_REVERSED -> {
-                                failure = "PRODUCT_VOICE_CLOCK_REVERSED"
-                                break
-                            }
-                            else -> delay(10)
-                        }
+                        delay(10)
                     }
                 }
             }
@@ -122,6 +152,8 @@ internal object ProductMicCapture {
             failure = "MIC_PERMISSION_REVOKED"
         } catch (_: Exception) {
             failure = "AUDIO_CAPTURE_FAILED"
+        } catch (_: LinkageError) {
+            failure = "PRODUCT_VOICE_FAILED"
         } finally {
             callbackActive.set(false)
             chunk.fill(0)
@@ -146,7 +178,7 @@ internal object ProductMicCapture {
             }
         }
         ProductCaptureResult(stopped.get() ?: failure, microphoneReleased,
-            cleanupConfirmed && microphoneReleased)
+            cleanupConfirmed && microphoneReleased, peak.value())
     }
 
     /** 통화 권한 없이 OS 오디오 mode만 관측한다. 통화/통신/벨소리 모드는 모두 중단한다. */

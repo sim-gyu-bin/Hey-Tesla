@@ -1,23 +1,25 @@
 #!/usr/bin/env python3
-"""Hey Tesla v0.52 그림자 인식기용 sherpa-onnx 한국어 zipformer 파일 준비 도구.
+"""Hey Tesla용 sherpa-onnx AAR, 한국어 Zipformer 및 Silero VAD 준비 도구.
 
 용도:
     gitignore된 `.local-models/`를 새 클론에서도 재현합니다.
     1) sherpa-onnx v1.13.8 AAR 검증(필요 시 다운로드)
     2) 원본 모델 sherpa-onnx-zipformer-korean-2024-06-24 검증(필요 시 tar.bz2 다운로드·선택 추출)
     3) APK asset `.local-models/sherpa-assets/zipformer-ko/` 준비(onnx·tokens 복사, bpe.model → bpe.vocab 생성)
+    4) APK asset `.local-models/sherpa-assets/silero-vad/silero_vad.int8.onnx` 검증·준비
     표준 라이브러리만 사용합니다. 기존 파일은 절대 삭제·덮어쓰지 않습니다.
-    `--download`가 없으면 네트워크를 쓰지 않고, 빠진 파일을 안내한 뒤 종료 코드 1로 끝냅니다.
-    이 인식기는 진단 화면 전용 그림자 인식이며 Moonshine 재도입이 아닙니다.
+    `--download`가 없으면 네트워크를 쓰지 않고, 필요한 원본이 없으면 안내한 뒤 종료 코드 1로 끝냅니다.
 
 실행 예:
     python3 tools/prepare_sherpa_ko.py --download
-    python3 tools/prepare_sherpa_ko.py            # 오프라인 검증만
+    python3 tools/prepare_sherpa_ko.py --silero-source /path/to/silero_vad.int8.onnx
+    python3 tools/prepare_sherpa_ko.py            # 준비된 파일 오프라인 검증
 
 라이선스 요약:
     - sherpa-onnx: Apache-2.0
     - ONNX Runtime(AAR 내부 포함): MIT
     - 모델 icefall KsponSpeech zipformer(2024-06-24): Apache-2.0
+    - Silero VAD: MIT
     - 학습 데이터 KsponSpeech(AI Hub): 별도 데이터 이용 조건이 있을 수 있음
 """
 
@@ -27,6 +29,7 @@ import os
 import struct
 import sys
 import tarfile
+import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -63,6 +66,12 @@ ASSET_SUBDIR = ("sherpa-assets", "zipformer-ko")
 BPE_VOCAB_NAME = "bpe.vocab"
 BPE_VOCAB_SIZE = 132232
 BPE_VOCAB_SHA256 = "4dbdff57db7b1e00e8feba8637dec4d2606221f614ce44336c04fd20b07f4c0f"
+
+SILERO_NAME = "silero_vad.int8.onnx"
+SILERO_ASSET_SUBDIR = ("sherpa-assets", "silero-vad")
+SILERO_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/" + SILERO_NAME
+SILERO_SIZE = 212860
+SILERO_SHA256 = "c36d490aff5ab924ca6c7aeec4d8f6bd3d22db6fa17611b9c5b17eae58ac3a20"
 
 CHUNK = 1 << 20
 TIMEOUT_SECONDS = 60
@@ -299,11 +308,39 @@ def step_assets(models, model_dir):
     log(f"완료 asset 합계 {total} B ({total / 1e6:.1f} MB) {asset_dir}")
 
 
+# ---------- 단계 4: Silero VAD APK asset ----------
+
+def step_silero(models, source, allow_download):
+    target = models.joinpath(*SILERO_ASSET_SUBDIR, SILERO_NAME)
+    if target.exists() or target.is_symlink():
+        verify(target, "Silero VAD asset", SILERO_SHA256, SILERO_SIZE)
+        return
+    if source is None and not allow_download:
+        raise PrepareError(
+            f"없음 {target} — --silero-source로 로컬 파일을 지정하거나 --download로 받으세요: {SILERO_URL}")
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as staging_dir:
+        staged = Path(staging_dir) / SILERO_NAME
+        if source is None:
+            stream_to_part(SILERO_URL, staged)
+        else:
+            copy_new(source, staged)
+        verify(staged, "Silero VAD 원본", SILERO_SHA256, SILERO_SIZE)
+        # 검증된 파일만 공개하고, 검증 중 다른 실행이 만든 파일도 덮어쓰지 않는다.
+        try:
+            os.link(staged, target)
+        except FileExistsError:
+            verify(target, "Silero VAD asset", SILERO_SHA256, SILERO_SIZE)
+        else:
+            log(f"저장 {target}")
+
+
 # ---------- CLI ----------
 
 def parse_args(argv):
     parser = argparse.ArgumentParser(
-        description="sherpa-onnx 한국어 zipformer AAR·모델·APK asset 준비(표준 라이브러리 전용)")
+        description="sherpa-onnx AAR·한국어 Zipformer·Silero VAD APK asset 준비(표준 라이브러리 전용)")
     parser.add_argument(
         "--models-dir", type=Path,
         default=Path(__file__).resolve().parents[1] / ".local-models",
@@ -311,6 +348,9 @@ def parse_args(argv):
     parser.add_argument(
         "--download", action="store_true",
         help="빠진 파일을 네트워크로 받습니다(없으면 네트워크 미사용)")
+    parser.add_argument(
+        "--silero-source", type=Path,
+        help="Silero VAD asset이 없을 때 사용할 로컬 silero_vad.int8.onnx 경로")
     return parser.parse_args(argv)
 
 
@@ -322,6 +362,7 @@ def main(argv=None):
         step_aar(models, args.download)
         model_dir = step_model(models, args.download)
         step_assets(models, model_dir)
+        step_silero(models, args.silero_source, args.download)
     except PrepareError as error:
         log(str(error))
         return 1

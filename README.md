@@ -1,12 +1,44 @@
 # Hey Tesla
 
-**인증된 차량 연결과 신선한 주차(P) 상태에서 사용하는 Android 네이티브 음성 프렁크 앱.** v76(0.76.0)은 UWB·좌표 거리/방향을 제거하고 연결 기반 제품 경로로 전환한다. BLE 신호나 연결은 거리·차량 밖 위치·화자 신원을 보장하지 않는다.
+**공식 폰 키 신호로 음성을 기다리고, “프렁크 열어줘”를 확인한 뒤에만 차량에 연결하는 Android 앱입니다.**
 
-> 현재 계약은 [인증된 수면 상태의 단발 BLE 깨움](wiki/Tesla-Integration.md#v80-인증된-수면-상태의-단발-ble-깨움)과 [기존 검증 모델 연결](wiki/Tesla-Integration.md#v78-검증-모델-연결), 소스·설치본·저장 ON/OFF·검증 수치는 [기기 검증 단일 정본](wiki/Device-Validation.md#현재-소스설치검증-상태)을 따른다. 구현을 실차 성공으로 표시하지 않는다. 과거 UWB 실측·REA·로그는 역사 자료이며 현재 사용 조건이 아니다.
+대기 중에는 차량 검색·GATT 연결·Fleet 조회를 하지 않습니다. 명령 확인 후 기존 BLE 키로 한 번만 요청합니다. 실패해도 Fleet으로 전환하거나 차량을 깨우지 않습니다. [기기 검증 상태](wiki/Device-Validation.md#현재-소스설치검증-상태)
+
+```mermaid
+flowchart TD
+    A["차량 접근 · 공식 Tesla 앱 폰 키 연결"] --> B["스캔 없는 근접 감지 (알림 리스너 + ACL LE 보조)"]
+    B --> C["1.5초 디바운스 · 차량 호출 없음"]
+    C --> D["VoiceInteractionService → 마이크 FGS · 음성 대기"]
+    D --> E["Gemini 연속 전사 · 키 미등록이나 연결 실패 시 기기 인식"]
+    E --> F["정확 명령 '프렁크 열어줘' 인정 · 오디오 실제 해제"]
+    F --> G["단발 BLE · 인증된 닫힘 확인"]
+    G --> H["절전이면 바로 요청 · 깨어 있으면 주차(P) 확인 · 재전송 금지"]
+```
+
+## 핵심 구성
+
+| 영역 | 구현 |
+| --- | --- |
+| 근접 감지 | 공식 폰 키 알림과 LE 연결 보조 신호. 폰 키 이탈 또는 차량 오디오(HFP/A2DP) 연결 감지 시 종료 |
+| 자동 제어 | 기존 기기 BLE 키와 Bluetooth 연결 권한 필요. 이미 연결된 차량이 없으면 검색 권한으로 단발 탐색 |
+| 음성 | 설정 → 음성 프렁크에서 Gemini 키를 등록하면 주변 대화와 호출어도 최대 10분간 Google에 연속 전송합니다. API 요금이 발생할 수 있습니다. |
+| 기기 인식 | 키 미등록·오프라인·연결 실패 시 Silero VAD와 Zipformer 사용. 통화 중에는 중지하고 종료 후 다시 듣습니다. |
+
+개발자 진단 → BLE 원샷·근접에서 기기 키 감지 여부, 최근 탐색 방식과 요청 시간, 음성 엔진을 확인합니다. 키 감지는 차량의 등록 승인이나 프렁크 열림을 뜻하지 않습니다.
+
+## 빌드와 검증
+
+```sh
+python3 tools/prepare_sherpa_ko.py
+JAVA_HOME='/Applications/Android Studio.app/Contents/jbr/Contents/Home' \
+  ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
+```
+
+> 아래는 과거 BLE 버전 기록이다.
 >
 > 제품 자동 음성은 기존 튜닝 sherpa-onnx 한국어 zipformer를 사용한다. Android 온디바이스 `SpeechRecognizer`는 수동 진단·별도 수동 프렁크에 유지하며 제품 fallback이 아니다. 비교진단의 인식 결과로 차량을 제어하지 않는다.
 >
-> 호출어·명령 문구의 단일 원본은 `SpeechCommandPhrases`다. 표시용 기본값 두 개에서 정규화 문장·sherpa 보정 문구·로그 마스킹의 기본 허용 어휘·진단 안내를 파생한다. 기존 정확 일치·취소·점수·차량 안전 조건은 유지하며, 호출어 설정 UI와 사용자 호출어의 저장·변경 기능은 아직 없다.
+> **설정 → 음성 프렁크 → 호출어**에서 공백 제외 한글 4~12음절로 변경할 수 있다. 기본 문장은 “헤이 테슬라 프렁크 열어줘”이며 “프렁크 열어줘”는 고정이다. 서비스 ON 중 저장해도 진행 중인 연결·음성·진단은 기존 문장을 사용한다. 새 연결 또는 마이크 시험부터 새 문장만 정확 일치로 인정한다. 호출어 설정을 읽거나 검증하지 못했다면 다시 저장하기 전에는 제품 음성이 시작되지 않는다.
 >
 > 아래는 v0.50 전환 기록이며 그 Android 음성 경로는 현재 수동 진단·별도 수동 프렁크에 유지된다. 제품 자동 음성은 위 현재 계약을 따른다.
 >
@@ -99,7 +131,9 @@ Manifest의 기존 Android component identity와 사용자 VIN·앱 키·등록�
 
 홈은 실제 연결/인증·fresh P·음성 대기·인식 중·명령 진행을 구분한다. SDK 전송, 차량 ACK, BODY 열림 보고는 각각 다른 근거이며 실제 후드를 들어 올린 물리 완료로 합치지 않는다. OFF·동의 철회는 즉시 음성/명령을 봉인한다. 오디오와 BLE 정리 완료 전에는 예약을 반환하지 않으며 정리 불명은 재시작 필요다. 동의 false 저장 실패도 RAM에서는 철회하고 저장 오류를 유지한다.
 
-제품 음성 PCM은 RAM에서만 처리하며 녹음 파일로 저장하지 않는다. 개발 확인용으로 인식 텍스트와 종료 결과는 앱 내부의 백업 제외 영역에 자동 보관하며, 홈에 최근 결과를 표시한다. 주변 대화가 포함될 수 있다. 일반 로그에는 인식 원문을 쓰지 않고 자동 업로드나 자동 삭제는 하지 않는다. 사용자가 직접 시작한 수동 마이크 진단의 녹음·최종 원문 저장은 별도다.
+현재 음성 설정과 전송 범위는 위 [핵심 구성](#핵심-구성)을 따른다.
+
+제품 음성은 기기에 녹음 파일로 저장하지 않는다. 개발 확인용 인식 텍스트와 종료 결과는 앱 내부 백업 제외 영역에 보관하고 홈에 최근 결과를 표시한다. 일반 로그에는 원문을 쓰지 않는다. 수동 마이크 진단은 별도이며 저장 녹음은 전송하지 않는다.
 
 Android16/API36 이상, JDK21 기반 빌드다. 빌드·설치·합성 결과는 차량 제어·잠금 음성 동작의 실측을 대신하지 않는다.
 
@@ -111,11 +145,17 @@ Android16/API36 이상, JDK21 기반 빌드다. 빌드·설치·합성 결과는
 ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug --no-daemon
 ```
 
-v0.50~v0.51은 앱에 STT 모델·native AAR을 패키지하지 않았다. 명령 판정 인식은 지금도 기기에 설치된 Android 온디바이스 음성 인식 서비스(S23은 Google 인식 서비스)와 그 `ko-KR` 언어 팩에 의존한다.
+**`0.94.0`(`versionCode=94`)은 호스트 검증·APK 빌드까지 완료했다.** S23 설치본은 `0.91.0`(`versionCode=91`)이다. 새 호출어의 실기기 인식률·실차 동작은 아직 확인하지 않았다.
 
-v0.52부터는 진단 그림자 인식용으로 sherpa-onnx 1.13.8 AAR(`.local-models/sherpa-onnx-1.13.8.aar`)과 zipformer asset(`.local-models/sherpa-assets/zipformer-ko/`)을 패키지한다. `.local-models/`는 Git에서 제외되므로 **새 클론에서는 빌드 전에 `python3 tools/prepare_sherpa_ko.py --download`를 실행**해 AAR·모델을 내려받고 sha256을 맞춘 뒤 `bpe.vocab`를 만든다. 크기는 모델 asset 약 76.5 MB(onnx 무압축), arm64-v8a native 약 32 MB이며 APK에는 arm64-v8a만 넣는다. 미사용 `.local-models/assets/moonshine-ko/`는 보존하지만 빌드에 쓰지 않는다.
+기존 sherpa-onnx 1.13.8 AAR(`.local-models/sherpa-onnx-1.13.8.aar`)과 한국어 Zipformer asset(`.local-models/sherpa-assets/zipformer-ko/`)은 그대로 두고 Silero VAD asset(`.local-models/sherpa-assets/silero-vad/silero_vad.int8.onnx`)을 추가한다. `.local-models/`는 Git에서 제외된다.
 
-라이선스: sherpa-onnx 런타임 Apache-2.0, AAR에 포함된 ONNX Runtime MIT, zipformer 모델 Apache-2.0(원 모델 카드 표기). 학습 데이터 KsponSpeech(AI Hub)의 이용 조건은 별도일 수 있다. 고지문은 `app/src/main/proto/licenses/`의 `sherpa-onnx-LICENSE`, `onnxruntime-LICENSE`, `sherpa-onnx-zipformer-korean-2024-06-24-NOTICE`로 APK에 동봉한다.
+- 새 클론에서는 빌드 전에 `python3 tools/prepare_sherpa_ko.py --download`를 실행한다. 빠진 파일을 내려받아 고정 SHA-256과 대조하고, Zipformer의 `bpe.vocab`를 준비한다. Silero VAD는 212,860바이트 크기도 확인한 뒤 배치한다.
+- AAR과 Zipformer가 준비되어 있고 Silero VAD 파일을 따로 가지고 있다면 `python3 tools/prepare_sherpa_ko.py --silero-source /path/to/silero_vad.int8.onnx`로 오프라인에서 검증·배치한다.
+- 모두 준비되어 있으면 `python3 tools/prepare_sherpa_ko.py`로 네트워크 없이 검증한다. 이미 배치된 Silero 파일이 크기 또는 SHA-256 검증에 실패하면 오류를 내며 교체하거나 삭제하지 않는다.
+
+Zipformer asset은 약 76.5 MB(ONNX 무압축), arm64-v8a native는 약 32 MB이며 APK에는 arm64-v8a만 넣는다. 미사용 `.local-models/assets/moonshine-ko/`는 보존하지만 빌드에 쓰지 않는다.
+
+라이선스: sherpa-onnx 런타임 Apache-2.0, AAR에 포함된 ONNX Runtime MIT, Zipformer 모델 Apache-2.0(원 모델 카드 표기), Silero VAD MIT. 학습 데이터 KsponSpeech(AI Hub)의 이용 조건은 별도일 수 있다. 고지문은 `app/src/main/proto/licenses/`의 `sherpa-onnx-LICENSE`, `onnxruntime-LICENSE`, `sherpa-onnx-zipformer-korean-2024-06-24-NOTICE`, `silero-vad-LICENSE`로 APK에 동봉한다.
 
 호스트 로그 분석기 회귀는 `python3 -B -m unittest discover -s tools -p 'test_*.py'`로 실행한다. 단말 계측 APK는 `./gradlew :app:assembleDebugAndroidTest --no-daemon`으로 빌드한다. 계측은 시험별 데이터 격리·권한·기기 조건을 확인한 뒤 실행하며, 프로세스 재시작 전용 시험은 일반 전체 실행과 별도로 수행한다. 컴파일·호스트 회귀는 실차·잠금·오디오 동작 검증을 대신하지 않는다.
 
@@ -141,7 +181,7 @@ adb -d shell am start -n com.heytesla.app/.MainActivity
 
 AltBeacon은 BLE 감시용 **connectedDevice FGS**만 소유하며 `ObservationService`는 bound-only다. 제품 오디오는 별도 **ProductMicrophoneService microphone FGS**가 정확한 활성 음성 lease 아래 실행한다. location FGS·좌표 수집은 제품에 없다.
 
-AltBeacon 스캔 기간은 기본 foreground 1,100ms·background 30,000ms를 유지하고, 두 모드의 betweenScanPeriod를 명시적으로 0ms로 설정한다. 이전 기본 background 5분 대기는 제거했다. 기본 무선 모드와 콜백 주기는 별개이며 OS/OEM 지연·무선 duty cycle까지 없어진다는 보장은 아니다. `longScanForcingEnabled` 기본값은 유지한다. stock `NonBeaconLeScanCallback`은 원 수신 timestamp와 정확한 이름 필터 주입을 제공하지 않으므로 고정 소스의 좁은 어댑터를 사용한다. 가짜 BeaconParser·주소 고정·서비스 UUID 광고 포함을 가정하지 않는다. 상세 변경 범위는 [아키텍처](wiki/Native-Architecture.md)를 따른다.
+AltBeacon 2.22.0은 차량 이름으로 필터링한 `LOW_POWER` 스캔을 사용한다. 전경 1,100ms·배경 30,000ms 주기 사이의 설정상 대기는 모두 0ms다. 일부 기기의 5분 제한에 대비해 다음 주기가 연속 4분을 넘기기 전에 스캔을 재등록한다. 재등록은 새 접근이 아니며, 공식 폰키에 4초 양보한 뒤 새로 받은 연결 가능 광고와 스캔 정지 확인이 있어야 연결한다. OS·제조사에 따른 지연이나 재등록 중 수신 공백까지 없어진다는 보장은 없다. 원 수신 시각과 정확한 이름 필터를 전달하는 로컬 변경은 [아키텍처](wiki/Native-Architecture.md#v27-altbeacon-배포-소스-전환)를 따른다.
 
 기존 `events.jsonl`은 보존하고 `events-v2.jsonl`과 `events-v2.1.jsonl`~`events-v2.3.jsonl`만 순환한다. 파일당 512KiB·합계 2MiB, 큐 512개이며 쓰기 실패는 표시하되 감지를 중단하지 않는다. VIN·광고명/hash·MAC·키·RX 원문은 기록하지 않는다. `ScanResult.timestampNanos`와 전달 시각·역순/중복/이전 세대 거절·스캐너 중단을 분리한다. 이전 PendingIntent receiver는 고아 등록 정리 전용이다.
 

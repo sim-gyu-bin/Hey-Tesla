@@ -2,6 +2,8 @@ package com.heytesla.app.vehicle.frunk
 
 import com.heytesla.app.logging.FieldJson
 import com.heytesla.app.speech.SpeechCommandPhrases
+import com.heytesla.app.speech.SpeechTrialPhrases
+import com.heytesla.app.speech.SpeechCommandPhraseSet
 
 /** 실행 정책과 분리된 실차 시험 로그 전용 값. 저장 직전에도 다시 정제한다. */
 data class FrunkVoiceRecognitionCandidate(
@@ -29,11 +31,12 @@ internal object FrunkVoiceRecognition {
     // 붙여 말한 문장도 아래에 명시한 고정 시험 문법만 보존하며 부분문자열을 추출하지 않는다.
     // "열어 줘"처럼 띄어 쓴 결과와 실측 오인식 변형(해이·페이·브렁크·프랑크)은 진단용으로만 보존하며 채택하지 않는다.
     private val vocabulary = buildSet {
-        addAll(SpeechCommandPhrases.displayWakeWord.split(' '))
+        // 이전 버전 로그도 같은 고정 어휘로 읽는다. 사용자 지정 문장은 계속 전부 마스킹한다.
+        addAll(SpeechTrialPhrases.displayWakeWord.split(' '))
         addAll(SpeechCommandPhrases.displayCommand.split(' '))
-        add(SpeechCommandPhrases.normalizedWakeWord)
+        add(SpeechTrialPhrases.normalizedWakeWord)
         add(SpeechCommandPhrases.normalizedCommand)
-        add(SpeechCommandPhrases.normalizedSentence)
+        add(SpeechTrialPhrases.normalizedSentence)
         addAll(listOf(
             "열어", "줘", "해이", "페이", "브렁크", "프랑크",
             "취소", "취소해", "취소해줘", "아니", "아니야", "안", "안돼", "말고",
@@ -41,7 +44,7 @@ internal object FrunkVoiceRecognition {
         ))
         for (command in listOf("프렁크열지마", "트렁크열어줘")) {
             add(command)
-            add(SpeechCommandPhrases.normalizedWakeWord + command)
+            add(SpeechTrialPhrases.normalizedWakeWord + command)
         }
     }
     private val reasons = setOf(
@@ -51,9 +54,14 @@ internal object FrunkVoiceRecognition {
     )
 
     fun capture(candidates: List<String>?, scores: FloatArray?, accepted: Boolean,
-        reason: String?): FrunkVoiceRecognitionResult = FrunkVoiceRecognitionResult(
+        reason: String?, phrases: SpeechCommandPhraseSet = SpeechCommandPhrases): FrunkVoiceRecognitionResult = FrunkVoiceRecognitionResult(
         candidates = List(minOf(candidates?.size ?: 0, MAX_CANDIDATES)) { index ->
-            sanitize(FrunkVoiceRecognitionCandidate(candidates!![index], scores?.getOrNull(index)))
+            val text = candidates!![index]
+            val score = scores?.getOrNull(index)
+            // 사용자 지정 회차는 기본 허용 어휘와 우연히 겹쳐도 전체 후보를 가린다.
+            if (phrases == SpeechCommandPhrases) sanitize(FrunkVoiceRecognitionCandidate(text, score))
+            else FrunkVoiceRecognitionCandidate(MASK, score?.takeIf { it.isFinite() && it in 0f..1f },
+                masked = true, truncated = text.length > MAX_TEXT_LENGTH)
         },
         accepted = accepted,
         reason = reason?.takeIf { it in reasons },

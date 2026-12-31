@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,7 +34,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -126,13 +130,22 @@ internal fun CircularQuickAction(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AppSection(
     title: String,
+    badge: Pair<String, Color>? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+            badge?.let { (label, color) -> StatusBadge(label, color) }
+        }
         RelayPanel {
             Column(Modifier.fillMaxWidth().padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
@@ -147,6 +160,7 @@ internal fun AppRow(
     symbol: AppSymbol = AppSymbol.INFO,
     enabled: Boolean = true,
     expanded: Boolean? = null,
+    subtitleColor: Color = SecondaryText,
     onClick: () -> Unit,
 ) {
     val accordion = expanded != null
@@ -180,7 +194,7 @@ internal fun AppRow(
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = SecondaryText,
+                color = subtitleColor,
             )
         }
         Icon(AppSymbols.Chevron, contentDescription = null,
@@ -189,29 +203,45 @@ internal fun AppRow(
 }
 
 @Composable
-internal fun DetailRow(label: String, value: String, technical: Boolean = false) {
+internal fun DetailRow(
+    label: String,
+    value: String,
+    technical: Boolean = false,
+    valueColor: Color = PrimaryText,
+    showDivider: Boolean = false,
+) {
+    val divider = if (showDivider) Modifier.drawBehind {
+        val stroke = 1.dp.toPx()
+        drawLine(Hairline.copy(alpha = 0.6f), Offset(0f, stroke / 2), Offset(size.width, stroke / 2), stroke)
+    } else Modifier
     BoxWithConstraints(
-        Modifier.fillMaxWidth().padding(vertical = 4.dp).semantics(mergeDescendants = true) {},
+        Modifier.fillMaxWidth().then(divider).padding(vertical = 4.dp).semantics(mergeDescendants = true) {},
     ) {
+        val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
         if (maxWidth.value / LocalDensity.current.fontScale < 360f) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                DetailText(label, secondary = true)
-                DetailText(value, secondary = false, technical = technical)
+                DetailText(label, labelColor)
+                DetailText(value, valueColor, technical = technical)
             }
         } else {
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                DetailText(label, secondary = true, modifier = Modifier.weight(0.42f))
-                DetailText(value, secondary = false, modifier = Modifier.weight(0.58f), technical = technical)
+                DetailText(label, labelColor, modifier = Modifier.weight(0.42f))
+                DetailText(value, valueColor, Modifier.weight(0.58f), technical, textAlign = TextAlign.End)
             }
         }
     }
 }
 
 @Composable
-private fun DetailText(text: String, secondary: Boolean, modifier: Modifier = Modifier, technical: Boolean = false) {
+private fun DetailText(
+    text: String,
+    color: Color,
+    modifier: Modifier = Modifier,
+    technical: Boolean = false,
+    textAlign: TextAlign = TextAlign.Start,
+) {
     Text(text, modifier = modifier, style = MaterialTheme.typography.bodyMedium,
-        fontFamily = if (technical) FontFamily.Monospace else null,
-        color = if (secondary) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
+        fontFamily = if (technical) FontFamily.Monospace else null, color = color, textAlign = textAlign)
 }
 
 /** 진행 중 권한 문제를 기술 상세에 숨기지 않는다. */
@@ -224,8 +254,7 @@ internal fun ServicePermissionWarning(state: DiagnosticState) {
 
 internal fun servicePermissionWarningText(state: DiagnosticState): String? {
     val missing = buildList {
-        if (!state.bluetoothPermission || !state.bluetoothScanPermission) add("Bluetooth")
-        if (!state.locationPermission) add("정확한 위치")
+        if (!state.notificationListenerGranted && !state.bluetoothPermission) add("알림 접근")
         if (!state.notificationPermission) add("알림")
         if (state.productVoiceConsent && !state.microphonePermission) add("마이크")
     }

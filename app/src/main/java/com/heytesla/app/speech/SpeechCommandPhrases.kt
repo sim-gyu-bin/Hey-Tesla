@@ -1,17 +1,21 @@
 package com.heytesla.app.speech
 
-/**
- * 표시용 고정 호출어·명령의 단일 원본. 정규화·전체 문장·hotword는 초기화 때 한 번만 파생한다.
- * [SpeechCommandParser]의 초기화 필드에서는 이 객체를 참조하지 않아 정규화 초기화 순환을 피한다.
- */
-internal object SpeechCommandPhrases {
-    val displayWakeWord = "헤이 테슬라"
-    val displayCommand = "프렁크 열어줘"
+/** 제품과 직접 마이크 시험의 초기 설정. 저장한 호출어는 다음 회차부터 적용한다. */
+internal val SpeechCommandPhrases = SpeechCommandPhraseSet("", "프렁크 열어줘")
+
+/** 기존 합성 WAV의 실제 내용. 호출어 없는 제품 기본값과 독립된 대조군이다. */
+internal val SpeechTrialPhrases = SpeechCommandPhrases.copy(displayWakeWord = "헤이 테슬라")
+
+internal data class SpeechCommandPhraseSet(
+    val displayWakeWord: String,
+    val displayCommand: String,
+) {
     val normalizedWakeWord = SpeechCommandParser.normalize(displayWakeWord)
     val normalizedCommand = SpeechCommandParser.normalize(displayCommand)
-    val displaySentence = "$displayWakeWord $displayCommand"
+    val displaySentence = if (displayWakeWord.isEmpty()) displayCommand else "$displayWakeWord $displayCommand"
     val normalizedSentence = normalizedWakeWord + normalizedCommand
 
-    /** sherpa가 "/"를 줄바꿈으로 바꿔 호출어·명령 두 구간만 각각 부스트한다. */
-    val sherpaHotwords = "$displayWakeWord/$displayCommand"
+    /** 호출어가 설정된 경우에만 sherpa에 별도 부스트 구간을 전달한다. */
+    val sherpaHotwords = if (displayWakeWord.isEmpty()) displayCommand else "$displayWakeWord/$displayCommand"
+    override fun toString() = "SpeechCommandPhraseSet(redacted)"
 }

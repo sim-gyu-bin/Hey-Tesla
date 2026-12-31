@@ -211,6 +211,114 @@ class ProductVoiceDiagnosticTests(unittest.TestCase):
         return record(version=39, event='TESLA_CONNECTION_STARTED',
             wallMs=BASE+offset, elapsedMs=1000+offset)
 
+    def test_transcription_route_only_keeps_fixed_codes(self):
+        points = parse(self.start(), self.row(engine='ZIPFORMER', fallback='AUTH'),
+            self.row(offset=20, engine='OPENAI_LIVE', fallback='PRIVATE'),
+            self.row(offset=30, engine='PRIVATE', fallback='PRIVATE'),
+            self.row(offset=40, engine='ZIPFORMER', fallback='PRIVATE'))['productEvents']
+        rows = [p['productVoiceDiagnostic'] for p in points[1:]]
+        self.assertEqual(rows[0]['fallback'], 'AUTH')
+        self.assertEqual(rows[1]['engine'], 'OPENAI_LIVE')
+        self.assertNotIn('fallback', rows[1])
+        self.assertNotIn('PRIVATE', json.dumps(rows))
+
+    def test_full_live_guard_flags_are_not_counted_as_rejections_or_local_fallbacks(self):
+        code = 'PRODUCT_VOICE_GUARD_INTERNAL_GAP'
+        report = parse(self.start(), self.row(engine='OPENAI_LIVE', fullLiveGuard=code),
+                       self.row('FAILURE', 20, decodeMs=None, guardReason=code, guardLiveFailure='FINAL_TIMEOUT'),
+                       self.row(offset=30, engine='ZIPFORMER', fullLiveGuard=code),
+                       self.row(offset=40, engine='OPENAI_LIVE', fullLiveGuard='PRIVATE', guardLiveFailure='PRIVATE'))
+        rows = [p['productVoiceDiagnostic'] for p in report['productEvents'][1:]]
+        self.assertEqual(rows[0]['fullLiveGuard'], code)
+        self.assertEqual(rows[1]['guardLiveFailure'], 'FINAL_TIMEOUT')
+        self.assertNotIn('fallback', rows[1])
+        self.assertNotIn('fullLiveGuard', rows[2])
+        self.assertNotIn('PRIVATE', json.dumps(rows))
+        self.assertEqual(report['productSessions'][0]['voiceGuardReasons'], {code: 1})
+
+    def test_live_timeout_phases_and_unclassified_legacy_timeout_remain_distinct(self):
+        codes = ['CONNECT_TIMEOUT', 'FINAL_TIMEOUT', 'TIMEOUT']
+        points = parse(self.start(), *(self.row(offset=10*i, engine='ZIPFORMER', fallback=code)
+                                      for i, code in enumerate(codes, 1)))['productEvents']
+        self.assertEqual([p['productVoiceDiagnostic']['fallback'] for p in points[1:]], codes)
+
+    def test_truncation_is_counted_separately_without_authorizing_a_command(self):
+        report = parse(self.start(), self.row('TRUNCATED', decodeMs=None, recognizerCleanupConfirmed=False))
+        session, = report['productSessions']
+        self.assertEqual(session['voiceOutcomes'], {'TRUNCATED': 1})
+        self.assertEqual(session['commandAcceptedCount'], 0)
+        self.assertIsNone(report['productEvents'][1]['productVoiceDiagnostic']['decodeMs'])
+
+    def test_all_guard_reasons_are_counted_per_rejected_utterance_not_per_state_snapshot(self):
+        reasons = (
+            'PRODUCT_VOICE_GUARD_INTERNAL_GAP',
+            'PRODUCT_VOICE_GUARD_TRAILING_RELATIVE_LEVEL',
+            'PRODUCT_VOICE_GUARD_TRAILING_ABSOLUTE_LEVEL',
+            'PRODUCT_VOICE_GUARD_SECONDARY_MULTIPLE_REGIONS',
+            'PRODUCT_VOICE_GUARD_SECONDARY_NO_SPEECH',
+            'PRODUCT_VOICE_GUARD_TAIL_OBSERVATION_INCOMPLETE',
+        )
+        rows = [self.row('FAILURE', i, guardReason=reason, decodeMs=None,
+                         recognizerCleanupConfirmed=False)
+                for i, reason in enumerate(reasons, 1)]
+        state = record(version=39, event='PRODUCT_VOICE_STATE_CHANGED',
+                       wallMs=BASE+7, elapsedMs=1007, state={'productVoiceReason': reasons[-1]})
+        closed = self.row('FAILURE', 8, decodeMs=None, utteranceBytes=None)
+        report = parse(self.start(), *rows, state, closed)
+        points = report['productEvents']
+        self.assertEqual([point['productVoiceDiagnostic']['guardReason'] for point in points[1:7]],
+                         list(reasons))
+        self.assertEqual(points[7]['state']['productVoiceReason'], reasons[-1])
+        self.assertIsNone(points[8]['productVoiceDiagnostic']['guardReason'])
+        session, = report['productSessions']
+        self.assertEqual(session['voiceOutcomes'], {'FAILURE': 7})
+        self.assertEqual(session['voiceGuardReasons'], dict.fromkeys(reasons, 1))
+        self.assertEqual(session['commandAcceptedCount'], 0)
+
+    def test_guard_retry_stays_in_same_session_without_counting_as_command(self):
+        reason = 'PRODUCT_VOICE_GUARD_INTERNAL_GAP'
+        def stage(label, offset):
+            return record(version=39, event='PRODUCT_VOICE_STATE_CHANGED',
+                wallMs=BASE+offset, elapsedMs=1000+offset, state={'productVoiceStage': label})
+        report = parse(self.start(),
+            stage('LISTENING', 1), stage('PREPARING', 2),
+            self.row('FAILURE', 3, guardReason=reason, decodeMs=None, recognizerCleanupConfirmed=False),
+            stage('LISTENING', 4),
+            self.row('FAILURE', 5, guardReason=reason, decodeMs=None, recognizerCleanupConfirmed=False),
+            stage('PREPARING', 6), stage('LISTENING', 7),
+            self.row('GRAMMAR_NO_MATCH', 8, recognizerCleanupConfirmed=False))
+        session, = report['productSessions']
+        self.assertEqual(session['voiceGuardReasons'], {reason: 2})
+        self.assertEqual(session['voiceOutcomes'], {'FAILURE': 2, 'GRAMMAR_NO_MATCH': 1})
+        self.assertEqual(session['commandAcceptedCount'], 0)
+
+    def test_guard_reason_requires_a_schema39_rejected_slice_with_no_decode(self):
+        code = 'PRODUCT_VOICE_GUARD_INTERNAL_GAP'
+        secret = 'PRODUCT_VOICE_GUARD_PRIVATE_TRANSCRIPT_PCM'
+        denied = (
+            {'guardReason': secret}, {'guardReason': {'pcm': secret}}, {'guardReason': 1},
+            {'outcome': 'TRUNCATED'}, {'outcome': 'ACCEPTED'}, {'utteranceBytes': 0},
+            {'decodeMs': 1}, {'decodeMs': '0'}, {'microphoneReleased': False},
+            {'streamCleanupConfirmed': 1},
+        )
+        for override in denied:
+            with self.subTest(override=override):
+                row = self.row('FAILURE', decodeMs=None, guardReason=code)
+                row['productVoiceDiagnostic'].update(override, text=secret, pcm=secret)
+                report = parse(self.start(), row)
+                self.assertIsNone(report['productEvents'][1]['productVoiceDiagnostic']['guardReason'])
+                self.assertIsNone(report['productSessions'][0]['voiceGuardReasons'])
+                self.assertNotIn(secret, json.dumps(report))
+        injected = dict(self.row('FAILURE', decodeMs=None, guardReason=code), version=38)
+        self.assertEqual(parse(injected)['productEvents'], [])
+        self.assertIsNone(product_state({'productVoiceReason': code}, 38)['productVoiceReason'])
+        self.assertIsNone(product_state({'connectionReason': code}, 39)['connectionReason'])
+        paired = {'connectionReason': code, 'productVoiceReason': code}
+        self.assertEqual(product_state(paired, 39)['connectionReason'], code)
+        self.assertIsNone(product_state(paired, 38)['connectionReason'])
+        self.assertIsNone(product_state(dict(paired, productVoiceReason=secret), 39)['connectionReason'])
+        self.assertIsNone(product_state(dict(paired, connectionReason=secret), 39)['connectionReason'])
+
     def test_only_dedicated_sanitized_outcomes_are_counted_without_granting_control(self):
         rows = [self.start(),
             self.row('PREPARED', 1, recognizerCleanupConfirmed=False),
@@ -233,6 +341,17 @@ class ProductVoiceDiagnosticTests(unittest.TestCase):
         self.assertTrue(all(point['state']['productVoiceStage'] is None
                             for point in report['productEvents']))
         self.assertEqual(report['reportVersion'], 1)
+
+    def test_live_mismatch_is_not_microphone_release_or_acceptance(self):
+        row = self.row('GRAMMAR_NO_MATCH', engine='GEMINI_LIVE', geminiStatus='GEMINI_READY',
+                       captureMs=720, peakRms=987, microphoneReleased=False,
+                       streamCleanupConfirmed=False, recognizerCleanupConfirmed=False)
+        report = parse(self.start(), row)
+        diagnostic = report['productEvents'][1]['productVoiceDiagnostic']
+        self.assertEqual(diagnostic['outcome'], 'GRAMMAR_NO_MATCH')
+        self.assertEqual(diagnostic['peakRms'], 987)
+        self.assertFalse(diagnostic['microphoneReleased'])
+        self.assertEqual(report['productSessions'][0]['commandAcceptedCount'], 0)
 
     def test_cleanup_false_missing_or_wrong_type_cannot_forge_accepted_or_closed(self):
         for outcome in ('EMPTY', 'GRAMMAR_NO_MATCH', 'ACCEPTED', 'CLOSED'):
@@ -1000,7 +1119,7 @@ class ConnectionObservationTests(unittest.TestCase):
                 'requestUuidMatches': True, 'toPresent': False, 'toRouteMatches': True,
                 'signedStatusPresent': False, 'signedMessageFault': 0, 'operationStatus': 0,
                 'bodySummary': secret, 'requestCorrelation': secret, 'requestUuid': secret},
-            write={'writeSequence': 0, 'writeBusyRetryCount': 3, 'writeType': True,
+            write={'writeSequence': 0, 'writeBusyRetryCount': 5, 'writeType': True,
                 'writeException': secret, 'writeDispatchQueued': 1, 'raw': secret})
         report = parse(row)
         self.assertNotIn(secret, json.dumps(report))
@@ -1021,6 +1140,16 @@ class ConnectionObservationTests(unittest.TestCase):
             report = parse(dict(row, connectionObservation=payload))
             self.assertEqual(report['connectionOperations'], [])
             self.assertNotIn(secret, json.dumps(report))
+
+    def test_connection_write_busy_retry_count_accepts_only_bounded_integers(self):
+        for count in (0, 1, 2, 3, 4, -1, 5, True, 4.0):
+            with self.subTest(count=count):
+                row = self.row('WRITE', write={'writeBusyRetryCount': count, 'writeRequestStatus': 201})
+                write = parse(row)['productEvents'][0]['connectionObservation']['write']
+                expected = count if type(count) is int and 0 <= count <= 4 else None
+                self.assertEqual(write['writeBusyRetryCount'], expected)
+                self.assertEqual(write['writeRequestStatus'], 201)
+                self.assertIsNone(write['writeCallbackStatus'])
 
     def test_invalid_timing_does_not_create_negative_latency_or_cross_operation_write(self):
         row = self.row('WRITE', 100, observedElapsedMs=1090, stageStartedElapsedMs=1100,
@@ -2972,13 +3101,13 @@ class AnalysisTests(unittest.TestCase):
 
     def test_v20_busy_retry_observation_rejects_invalid_and_legacy_values_without_claiming_success(self):
         for version in (19, 20):
-            for count in (0, 1, 2, -1, 3, True, 1.0, 'private-key-value', None):
+            for count in (0, 1, 2, 3, 4, -1, 5, True, 1.0, 'private-key-value', None):
                 with self.subTest(version=version, count=count):
                     row = dict(approach('TESLA_APPROACH_WRITE_RESULT',
                         writeBusyRetryCount=count, writeRequestStatus=201), version=version)
                     trial = parse(row)['trials'][0]
                     summary = trial['approachReadAttempts'][0]['lastSummary']
-                    expected = count if version == 20 and type(count) is int and 0 <= count <= 2 else None
+                    expected = count if version == 20 and type(count) is int and 0 <= count <= 4 else None
                     self.assertEqual(summary['writeBusyRetryCount'], expected)
                     self.assertEqual(summary['writeRequestStatus'], 201)
                     self.assertFalse(summary['bodyVerified'])

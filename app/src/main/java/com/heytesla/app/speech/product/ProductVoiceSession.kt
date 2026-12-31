@@ -4,11 +4,13 @@ import com.heytesla.app.speech.KoreanSpeechCleanup
 import com.heytesla.app.speech.KoreanSpeechFailure
 import com.heytesla.app.speech.KoreanSpeechStreamResult
 import com.heytesla.app.speech.SpeechTrialMode
+import com.heytesla.app.speech.SpeechCommandPhraseSet
+import com.heytesla.app.speech.SpeechCommandPhrases
 import com.heytesla.app.vehicle.frunk.FrunkVoicePolicy
 import java.util.concurrent.atomic.AtomicReference
 
 /** Main 직렬 정책. IO는 stopReason만 봉인하며 실제 준비·stream·owner 해제는 호출자가 보고한다. */
-internal class ProductVoiceSession {
+internal class ProductVoiceSession(private val phrases: SpeechCommandPhraseSet = SpeechCommandPhrases) {
     enum class Decision { WAIT, ACCEPTED, STOP }
     private enum class AudioPhase { IDLE, CAPTURING, CAPTURED, RECOGNIZING, RECOGNIZED, ACCEPTED }
     private var audioPhase = AudioPhase.IDLE
@@ -36,6 +38,13 @@ internal class ProductVoiceSession {
     fun start(): Boolean {
         if (started || completed || stopReason.get() != null) return false
         started = true
+        return true
+    }
+
+    /** 캡처 스레드에서는 종료 사유만 봉인한다. 로컬 재대기에 앞서 Main에서도 확인한다. */
+    fun reachedGeminiLimit(elapsedMs: Long): Boolean {
+        if (elapsedMs in 0 until GeminiLiveStream.MAX_SESSION_MS) return false
+        stopReason.compareAndSet(null, "GEMINI_SESSION_LIMIT")
         return true
     }
 
@@ -79,6 +88,28 @@ internal class ProductVoiceSession {
         if (!captureClean) stop(CLEANUP_FAILED)
     }
 
+    fun retryTruncated(status: ProductUtteranceBuffer.Status, failure: String?, blocked: String?) =
+        status == ProductUtteranceBuffer.Status.TRUNCATED && failure == TRUNCATED && retryCapture(blocked)
+
+    fun retryGuardRejected(status: ProductUtteranceBuffer.Status, reason: ProductVoiceGuardReason?, blocked: String?) =
+        status == ProductUtteranceBuffer.Status.REJECTED && reason != null && retryCapture(blocked)
+
+    fun retryExpired(blocked: String?) = retryCapture(blocked)
+
+    fun retryInterrupted(reason: String?, blocked: String?) = isAudioPause(reason) && retryCapture(blocked)
+
+    fun retryCapture(blocked: String?): Boolean {
+        if (completed || audioPhase != AudioPhase.CAPTURED || gate != null ||
+            !microphoneReleased || !captureClean || !streamCleanupConfirmed ||
+            !recognizerReady || stopReason.get() != null) return false
+        if (blocked != null) {
+            stop(blocked)
+            return false
+        }
+        audioPhase = AudioPhase.IDLE
+        return true
+    }
+
     fun beginRecognition(): Boolean {
         if (completed || audioPhase != AudioPhase.CAPTURED || stopReason.get() != null || !recognizerReady ||
             !microphoneReleased || !captureClean || !streamCleanupConfirmed) return false
@@ -88,10 +119,16 @@ internal class ProductVoiceSession {
     }
 
     /** per-stream 완료일 뿐 recognizer full cleanup은 아니다. 원문·합성 점수는 외부로 내보내지 않는다. */
-    fun acceptRecognition(result: KoreanSpeechStreamResult, expectedBytes: Int, startedAt: Long, now: Long): Decision {
+    fun acceptRecognition(result: KoreanSpeechStreamResult, expectedBytes: Int, startedAt: Long, now: Long,
+        discardReason: String? = null): Decision {
         if (completed || audioPhase != AudioPhase.RECOGNIZING) return Decision.STOP
-        audioPhase = AudioPhase.RECOGNIZED
         streamCleanupConfirmed = result.streamCleanupConfirmed
+        if (streamCleanupConfirmed && (result.failure == null || result.failure == KoreanSpeechFailure.CANCELED) &&
+            (isAudioPause(discardReason) || discardReason == EXPIRED || now - startedAt >= FrunkVoicePolicy.COMMAND_MS)) {
+            audioPhase = AudioPhase.CAPTURED
+            return if (retryExpired(null)) Decision.WAIT else Decision.STOP
+        }
+        audioPhase = AudioPhase.RECOGNIZED
         val failure = result.failure?.let(::failureReason) ?: when {
             expectedBytes <= 0 || expectedBytes % 2 != 0 || result.consumedBytes != expectedBytes ->
                 "PRODUCT_VOICE_PCM_INCOMPLETE"
@@ -101,9 +138,19 @@ internal class ProductVoiceSession {
         if (!streamCleanupConfirmed) stop(CLEANUP_FAILED)
         if (failure != null) stop(failure)
         if (stopReason.get() != null) return Decision.STOP
-        val policy = FrunkVoicePolicy(Long.MAX_VALUE, startedAt)
+        return decide(requireNotNull(result.text), startedAt, now)
+    }
+
+    fun acceptStream(text: String, startedAt: Long, now: Long): Decision {
+        if (completed || audioPhase != AudioPhase.CAPTURED || stopReason.get() != null || gate != null ||
+            !recognizerReady || !captureClean || !microphoneReleased || !streamCleanupConfirmed) return Decision.STOP
+        return decide(text, startedAt, now)
+    }
+
+    private fun decide(text: String, startedAt: Long, now: Long): Decision {
+        val policy = FrunkVoicePolicy(Long.MAX_VALUE, startedAt, phrases)
         gate = policy
-        if (policy.command(now, SpeechTrialMode.DIRECT_MIC, true, listOf(requireNotNull(result.text)), null)) {
+        if (policy.command(now, SpeechTrialMode.DIRECT_MIC, true, listOf(text), null)) {
             audioPhase = AudioPhase.ACCEPTED
             return Decision.ACCEPTED
         }
@@ -141,7 +188,7 @@ internal class ProductVoiceSession {
             if (!cleanupConfirmed) CLEANUP_FAILED else stopReason.get())
     }
 
-    private fun failureReason(failure: KoreanSpeechFailure): String = when (failure) {
+    fun failureReason(failure: KoreanSpeechFailure): String = when (failure) {
         KoreanSpeechFailure.MODEL_MISSING -> "PRODUCT_VOICE_MODEL_MISSING"
         KoreanSpeechFailure.LOAD_FAILED -> "PRODUCT_VOICE_MODEL_LOAD_FAILED"
         KoreanSpeechFailure.DECODE_FAILED -> "PRODUCT_VOICE_DECODE_FAILED"
@@ -151,6 +198,11 @@ internal class ProductVoiceSession {
     }
 
     companion object {
+        const val EXPIRED = "FRUNK_VOICE_EXPIRED"
+        const val AUDIO_MODE = "PRODUCT_VOICE_AUDIO_MODE_BLOCKED"
+        const val SILENCED = "INPUT_SILENCED"
+        fun isAudioPause(reason: String?) = reason == AUDIO_MODE || reason == SILENCED
         const val CLEANUP_FAILED = "PRODUCT_VOICE_CLEANUP_FAILED_RESTART_REQUIRED"
+        const val TRUNCATED = "PRODUCT_VOICE_UTTERANCE_TRUNCATED"
     }
 }

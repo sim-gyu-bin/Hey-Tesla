@@ -47,6 +47,24 @@ class ProductVoiceTranscriptStoreTest {
         assertEquals("ProductVoiceTranscriptRecord(REDACTED)", record(text).toString())
     }
 
+    @Test fun streamingMismatchIsPrivateAndCannotStandInForReleasedCommand() {
+        val root = directory()
+        val store = ProductVoiceTranscriptStore(root)
+        val diagnostic = ProductVoiceDiagnostic("GRAMMAR_NO_MATCH", engine = VoiceEngine.GEMINI_LIVE,
+            geminiStatus = GeminiStatus.GEMINI_READY, peakRms = 812, captureMs = 571,
+            microphoneReleased = false, streamCleanupConfirmed = false, recognizerCleanupConfirmed = false)
+        val turn = record().copy(diagnostic = diagnostic, reason = "FRUNK_VOICE_GRAMMAR_NO_MATCH")
+        assertEquals(ProductVoiceTranscriptWriteResult.SAVED, store.append(turn))
+        val saved = org.json.JSONObject(root.listFiles()!!.single().readText())
+        assertEquals(turn.text, saved.getString("text"))
+        val metadata = saved.getJSONObject("diagnostic")
+        assertEquals("GEMINI_LIVE", metadata.getString("engine"))
+        assertEquals(812, metadata.getInt("peakRms"))
+        assertFalse(metadata.getBoolean("microphoneReleased"))
+        assertFalse(ProductVoiceTranscriptWriteResult.SAVED ==
+            store.append(turn.copy(diagnostic = diagnostic.copy(outcome = "ACCEPTED"))))
+    }
+
     @Test
     fun appendsWithoutChangingPriorCompletedOrIncompleteFiles() {
         val root = directory()
@@ -84,6 +102,23 @@ class ProductVoiceTranscriptStoreTest {
         assertEquals(3, root.listFiles()!!.size)
     }
 
+    @Test fun truncatedResultMustNotReusePreviousTextOrClaimDecode() {
+        val root = directory()
+        val store = ProductVoiceTranscriptStore(root)
+        val truncated = record().copy(text = null, reason = ProductVoiceSession.TRUNCATED,
+            diagnostic = ProductVoiceDiagnostic("TRUNCATED", utteranceBytes = 319_360,
+                microphoneReleased = true, streamCleanupConfirmed = true, recognizerCleanupConfirmed = false))
+        for (invalid in listOf(truncated.copy(text = "이전 문장"), truncated.copy(reason = null),
+            truncated.copy(diagnostic = truncated.diagnostic.copy(decodeMs = 1)))) {
+            assertEquals(ProductVoiceTranscriptWriteResult.INVALID_RECORD, store.append(invalid))
+        }
+        assertEquals(ProductVoiceTranscriptWriteResult.SAVED, store.append(truncated))
+        val saved = root.listFiles()!!.single().readText()
+        assertTrue(saved.contains("\"outcome\":\"TRUNCATED\""))
+        assertTrue(saved.contains("\"text\":null"))
+        assertTrue(saved.contains("\"reason\":\"PRODUCT_VOICE_UTTERANCE_TRUNCATED\""))
+    }
+
     @Test
     fun preservesFailureAndSealedSummariesWithoutInventingTextOrRequiringSuccessfulCleanup() {
         val root = directory()
@@ -104,6 +139,30 @@ class ProductVoiceTranscriptStoreTest {
         assertEquals("ProductVoiceTranscriptRecord(REDACTED)", base.toString())
         assertEquals("ProductVoiceTranscriptReadResult(REDACTED)",
             ProductVoiceTranscriptReadResult(listOf(base), "READ_FAILED").toString())
+    }
+
+    @Test fun storesGuardReasonOnlyForMatchingUndecodedFailureWithoutText() {
+        val root = File(directory(), "transcripts")
+        val store = ProductVoiceTranscriptStore(root)
+        val guard = ProductVoiceGuardReason.TRAILING_ABSOLUTE_LEVEL
+        val failure = record().copy(text = null, reason = guard.code,
+            diagnostic = ProductVoiceDiagnostic("FAILURE", utteranceBytes = 640,
+                microphoneReleased = true, streamCleanupConfirmed = true, guardReason = guard))
+        for (invalid in listOf(
+            failure.copy(text = "이전 합성 문장"),
+            failure.copy(reason = ProductVoiceGuardReason.TRAILING_RELATIVE_LEVEL.code),
+            failure.copy(reason = "PRODUCT_VOICE_GUARD_PRIVATE_PCM"),
+            failure.copy(diagnostic = failure.diagnostic.copy(decodeMs = 1)),
+            failure.copy(diagnostic = failure.diagnostic.copy(microphoneReleased = false)),
+        )) {
+            assertEquals(ProductVoiceTranscriptWriteResult.INVALID_RECORD, store.append(invalid))
+        }
+        assertFalse(root.exists())
+        assertEquals(ProductVoiceTranscriptWriteResult.SAVED, store.append(failure))
+        val saved = root.listFiles()!!.single().readText()
+        assertTrue(saved.contains("\"text\":null"))
+        assertTrue(saved.contains("\"reason\":\"PRODUCT_VOICE_GUARD_TRAILING_ABSOLUTE_LEVEL\""))
+        assertFalse(saved.contains("\"guardReason\":"))
     }
 
     @Test

@@ -108,7 +108,7 @@ internal fun VehicleVinSection(state: VehicleVinState, actions: AppActions) {
         if (blocked != null) {
             Text(vehicleVinBlockedLabel(blocked), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
-        Text("앱 전용 암호화 저장소에 보관합니다. 키 등록·인증·P 조회·BLE 감지는 등록된 VIN을 사용하며 저장·복원만으로 시작하지 않습니다.", style = MaterialTheme.typography.bodySmall)
+        Text("앱 전용 암호화 저장소에 보관합니다. 등록한 VIN으로 BLE 차량을 확인합니다.", style = MaterialTheme.typography.bodySmall)
     }
 }
 

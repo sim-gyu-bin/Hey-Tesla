@@ -1,7 +1,5 @@
 package com.heytesla.app.vehicle.key
 
-import com.heytesla.app.vehicle.detection.TeslaBleAdvertisement
-
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -21,7 +19,7 @@ class VehicleVinStoreDeviceTest {
         val restored = requireNotNull(fixture.reopen().restore())
         assertTrue(saved.masked == "*************0000")
         assertTrue(restored.masked == saved.masked)
-        assertTrue(TeslaBleAdvertisement.localName(restored.snapshot()) == TeslaBleAdvertisement.localName(FIRST))
+        assertEquals(FIRST, restored.snapshot())
         assertFalse(saved.toString().contains(FIRST))
         assertFalse(restored.toString().contains(FIRST))
         assertFalse(fixture.file.readBytes().toString(Charsets.ISO_8859_1).contains(FIRST))
@@ -87,8 +85,7 @@ class VehicleVinStoreDeviceTest {
         assertTrue(File(fixture.file.parentFile, fixture.file.name + ".pending").mkdir())
         expectCode("VIN_SAVE_FAILED") { fixture.store.save(SECOND) }
         assertTrue(before.contentEquals(fixture.file.readBytes()))
-        assertTrue(TeslaBleAdvertisement.localName(requireNotNull(fixture.reopen().restore()).snapshot()) ==
-            TeslaBleAdvertisement.localName(FIRST))
+        assertEquals(FIRST, requireNotNull(fixture.reopen().restore()).snapshot())
     }
 
     private fun fixture(name: String): Fixture {

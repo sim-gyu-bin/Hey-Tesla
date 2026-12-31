@@ -34,6 +34,7 @@ REASONS.update(('VIN_LOADING', 'VIN_NOT_REGISTERED', 'VIN_SAVING', 'VIN_RESTORE_
 REASONS.add('GATT_WRITE_EXCEPTION')
 REASONS.add('GATT_SERVICES_INVALIDATED')
 REASONS.add('BLE_FIELD_WAKE_LOCK_UNAVAILABLE')
+REASONS.add('PRODUCT_WAKE_WORD_UNAVAILABLE')
 REASONS.update('BLE_AUTHENTICATED_READ_OPTIONS_INVALID FRESH_SCAN_REQUIRED SCAN_RESULT_STALE SCAN_DEVICE_UNAVAILABLE SCAN_PAUSE_FAILED SCAN_RESUME_FAILED FIELD_OWNER_LOST APPROACH_EXPIRED CANDIDATE_WITHDRAWN ATTEMPT_SUPERSEDED EXISTING_KEY_UNAVAILABLE EXISTING_KEY_INVALID KEY_PREPARATION_FAILED BODY_STATUS_VERIFIED DRIVE_STATE_VERIFIED AUTHENTICATED_READ_COMPLETE BODY_READ_FAILED DRIVE_READ_FAILED BODY_READ_TIMEOUT DRIVE_READ_TIMEOUT READ_DEADLINE_EXPIRED DEADLINE_EXPIRED AUTHENTICATION_FAILED AUTHENTICATION_TIMEOUT ASSOCIATION_CHANGED READINESS_CHECK_FAILED GATT_CONNECT_REJECTED GATT_CONNECT_PERMISSION_DENIED GATT_CONNECT_FAILED GATT_CONNECTION_LOST GATT_DISCOVERY_REJECTED GATT_DISCOVERY_FAILED TESLA_GATT_PROFILE_UNSUPPORTED GATT_MTU_REJECTED GATT_MTU_FAILED GATT_NOTIFICATION_REJECTED GATT_SUBSCRIPTION_REJECTED GATT_SUBSCRIPTION_FAILED PROTOCOL_START_FAILED GATT_WRITE_FAILED GATT_WRITE_REJECTED RX_FRAME_INVALID RX_BUFFER_LIMIT GATT_CALLBACK_FAILED TX_FRAME_INVALID PROTOCOL_RESPONSE_INVALID LOCAL_CLEANUP_FAILED_RESTART_REQUIRED'.split())
 KINDS = set('PRESENCE_RECEIVED PRESENCE_DISPATCHED PRESENCE_REJECTED CANDIDATE_SIGNAL CANDIDATE_MERGED CANDIDATE_EXPIRED SIGNAL_SHADOWED SIGNAL_SELF_SUPPRESSED SCAN_STARTED SCAN_STOPPED SCAN_FAILED SCAN_MATCH RETRY_SCHEDULED RETRY_SUPPRESSED GATT_REQUEST GATT_CALLBACK GATT_CALLBACK_IGNORED GATT_FIRST_RX'.split())
 SCAN_RECOVERY_KINDS = {'SCAN_RECOVERY_SCHEDULED', 'SCAN_RECOVERY_EXHAUSTED'}
@@ -114,7 +115,15 @@ FRUNK_RECOGNITION_REASONS = set((
 PRODUCT_EVENTS = set('PRODUCT_VOICE_CONSENT_GRANTED PRODUCT_VOICE_CONSENT_REVOKED PRODUCT_VOICE_START_REQUESTED PRODUCT_VOICE_STATE_CHANGED PRODUCT_VOICE_CLEANUP_FAILED PRODUCT_VOICE_COMMAND_ACCEPTED PRODUCT_VOICE_STOPPED TESLA_CONNECTION_STARTED TESLA_CONNECTION_BLOCKED TESLA_CONNECTION_CLEANUP_FAILED TESLA_CONNECTION_STATE_CHANGED TESLA_CONNECTION_GATT_OBSERVATION'.split())
 PRODUCT_VOICE_DIAGNOSTIC_EVENT = 'PRODUCT_VOICE_DIAGNOSTIC'
 PRODUCT_EVENTS.add(PRODUCT_VOICE_DIAGNOSTIC_EVENT)
-PRODUCT_VOICE_OUTCOMES = {'PREPARED', 'EMPTY', 'GRAMMAR_NO_MATCH', 'ACCEPTED', 'FAILURE', 'SEALED', 'CLOSED'}
+PRODUCT_VOICE_OUTCOMES = {'PREPARED', 'EMPTY', 'GRAMMAR_NO_MATCH', 'TRUNCATED', 'ACCEPTED', 'FAILURE', 'SEALED', 'CLOSED'}
+PRODUCT_VOICE_GUARD_REASONS = {
+    'PRODUCT_VOICE_GUARD_INTERNAL_GAP',
+    'PRODUCT_VOICE_GUARD_TRAILING_RELATIVE_LEVEL',
+    'PRODUCT_VOICE_GUARD_TRAILING_ABSOLUTE_LEVEL',
+    'PRODUCT_VOICE_GUARD_SECONDARY_MULTIPLE_REGIONS',
+    'PRODUCT_VOICE_GUARD_SECONDARY_NO_SPEECH',
+    'PRODUCT_VOICE_GUARD_TAIL_OBSERVATION_INCOMPLETE',
+}
 PRODUCT_VOICE_BOOLS = ('modelReused', 'microphoneReleased', 'streamCleanupConfirmed', 'recognizerCleanupConfirmed')
 PRODUCT_VOICE_CAPTURE_KEYS = ('utteranceBytes', 'voicedBytes', 'suppressedOnsets',
     'silenceBytesAtEnd', 'captureMs', 'decodeMs', 'modelReused')
@@ -142,7 +151,7 @@ PRODUCT_REASONS = REASONS | set((
     'CONNECTION_TIME_REVERSED', 'CONNECTION_OWNER_UNAVAILABLE',
     'CONNECTION_PROTOCOL_RESPONSE_INVALID', 'CONNECTION_PROTOCOL_START_FAILED',
     'CONNECTION_ENDED', 'CONNECTION_VIN_SNAPSHOT_CHANGED',
-    'PRODUCT_VOICE_CONSENT_REQUIRED', 'VOICE_PREFERENCE_FAILED',
+    'PRODUCT_VOICE_CONSENT_REQUIRED', 'VOICE_PREFERENCE_FAILED', 'PRODUCT_WAKE_WORD_UNAVAILABLE',
     'MIC_PERMISSION_REQUIRED', 'DEFAULT_ASSISTANT_REQUIRED', 'ASSISTANT_NOT_READY',
     'ASSISTANT_UNAVAILABLE', 'VOICE_FGS_START_FAILED', 'VOICE_FGS_START_TIMEOUT',
     'PRODUCT_VOICE_CLEANUP_FAILED_RESTART_REQUIRED', 'PRODUCT_VOICE_ON_DEVICE_UNAVAILABLE',
@@ -151,7 +160,7 @@ PRODUCT_REASONS = REASONS | set((
     'PRODUCT_VOICE_UTTERANCE_INCOMPLETE', 'PRODUCT_VOICE_PCM_INCOMPLETE',
     'PRODUCT_VOICE_RECOGNITION_FAILED', 'PRODUCT_VOICE_FAILED', 'PRODUCT_VOICE_STATE_FAILED',
     'PRODUCT_VOICE_READINESS_UNKNOWN', 'PRODUCT_VOICE_AUDIO_MODE_BLOCKED',
-    'PRODUCT_VOICE_AUDIO_STATE_UNKNOWN', 'PRODUCT_VOICE_STOPPED',
+    'PRODUCT_VOICE_AUDIO_STATE_UNKNOWN', 'PRODUCT_VOICE_STOPPED', 'GEMINI_SESSION_LIMIT',
     'PRODUCT_VOICE_NOTIFICATION_STOP', 'PRODUCT_VOICE_NOTIFICATION_FAILED',
     'PRODUCT_VOICE_SERVICE_REJECTED', 'PRODUCT_VOICE_MIC_FGS_DENIED',
     'PRODUCT_VOICE_FGS_START_DENIED', 'PRODUCT_VOICE_SERVICE_FAILED',
@@ -205,12 +214,17 @@ def product_state(value, version):
             PRODUCT_ENUMS['connectionStage'] | PRODUCT_WAKE_STAGES)
         for key in ('connectionReason', 'productVoiceReason'):
             safe[key] = allowed(value.get(key), PRODUCT_REASONS | PRODUCT_WAKE_REASONS)
+    if version >= 39 and safe['productVoiceReason'] is None:
+        safe['productVoiceReason'] = allowed(value.get('productVoiceReason'), PRODUCT_VOICE_GUARD_REASONS)
+        guard = safe['productVoiceReason']
+        if guard is not None and value.get('connectionReason') == guard:
+            safe['connectionReason'] = guard
     safe.update({key: value.get(key) if type(value.get(key)) is bool else None for key in PRODUCT_BOOLS})
     return safe
 
 
 def product_voice_diagnostic(value, version, event):
-    """전용 schema39 사건의 bounded 수치·실제 bool만 보존하며 원문은 복사하지 않는다."""
+    """전용 schema39 사건의 수치·bool·고정 거절 코드만 보존하며 원문은 복사하지 않는다."""
     if version < 39 or event != PRODUCT_VOICE_DIAGNOSTIC_EVENT or not isinstance(value, dict):
         return None
     outcome = allowed(value.get('outcome'), PRODUCT_VOICE_OUTCOMES)
@@ -218,6 +232,19 @@ def product_voice_diagnostic(value, version, event):
     if utterance is not None and (not 0 <= utterance <= 320000 or utterance % 2):
         utterance = None
     safe = {'outcome': outcome, 'utteranceBytes': utterance}
+    if outcome not in {None, 'CLOSED'} and value.get('engine') == 'GEMINI_LIVE':
+        safe['engine'] = 'GEMINI_LIVE'
+        safe['geminiStatus'] = allowed(value.get('geminiStatus'), {
+            'GEMINI_READY', 'GEMINI_AUTH', 'GEMINI_SETUP_FAILED', 'GEMINI_TIMEOUT',
+            'GEMINI_CLOSED', 'GEMINI_OFFLINE', 'GEMINI_KEY_ERROR'})
+    elif outcome not in {None, 'PREPARED', 'CLOSED'}:
+        engine = allowed(value.get('engine'), {'ZIPFORMER', 'OPENAI_LIVE'})
+        if engine:
+            safe['engine'] = engine
+            if engine == 'ZIPFORMER':
+                safe['fallback'] = allowed(value.get('fallback'), {
+                    'NO_KEY', 'KEY_ERROR', 'OFFLINE', 'AUTH', 'CONNECT_FAILED', 'EMPTY', 'ERROR',
+                    'CONNECT_TIMEOUT', 'FINAL_TIMEOUT', 'TIMEOUT'})  # v97~98은 구간 미구분
     for key in ('voicedBytes', 'silenceBytesAtEnd'):
         count = integer(value.get(key))
         safe[key] = count if (count is not None and utterance is not None
@@ -231,9 +258,30 @@ def product_voice_diagnostic(value, version, event):
     if outcome in {'PREPARED', 'CLOSED'}:
         safe.update(dict.fromkeys(PRODUCT_VOICE_CAPTURE_KEYS))
     audio_clean = safe['microphoneReleased'] is True and safe['streamCleanupConfirmed'] is True
-    if ((outcome in {'EMPTY', 'GRAMMAR_NO_MATCH', 'ACCEPTED'} and not audio_clean) or
+    safe['guardReason'] = (allowed(value.get('guardReason'), PRODUCT_VOICE_GUARD_REASONS)
+                           if outcome == 'FAILURE' and utterance and audio_clean and value.get('decodeMs') is None
+                           else None)
+    peak = integer(value.get('peakRms'))
+    if peak is not None and 0 <= peak <= 32768 and outcome not in {None, 'PREPARED', 'CLOSED'}:
+        safe['peakRms'] = peak
+    live_mismatch = (outcome == 'GRAMMAR_NO_MATCH' and safe.get('engine') == 'GEMINI_LIVE'
+                     and safe.get('geminiStatus') == 'GEMINI_READY' and safe['captureMs'] is not None
+                     and safe['microphoneReleased'] is False and safe['streamCleanupConfirmed'] is False
+                     and safe['recognizerCleanupConfirmed'] is False)
+    if ((outcome in {'EMPTY', 'GRAMMAR_NO_MATCH', 'ACCEPTED'} and not audio_clean and not live_mismatch) or
             (outcome in {'ACCEPTED', 'CLOSED'} and safe['recognizerCleanupConfirmed'] is not True)):
         safe['outcome'] = None
+    if safe['guardReason'] and 'engine' not in safe:
+        failure = allowed(value.get('guardLiveFailure'), {
+            'NO_KEY', 'KEY_ERROR', 'OFFLINE', 'AUTH', 'CONNECT_FAILED', 'CONNECT_TIMEOUT',
+            'FINAL_TIMEOUT', 'ERROR', 'NOT_READY', 'TAIL_ACTIVE'})
+        if failure:
+            safe['guardLiveFailure'] = failure
+    if (safe.get('engine') == 'OPENAI_LIVE' and audio_clean and utterance and
+            safe['outcome'] and safe['decodeMs'] is not None):
+        flag = allowed(value.get('fullLiveGuard'), PRODUCT_VOICE_GUARD_REASONS)
+        if flag and flag != 'PRODUCT_VOICE_GUARD_TAIL_OBSERVATION_INCOMPLETE':
+            safe['fullLiveGuard'] = flag
     return safe
 
 
@@ -254,7 +302,7 @@ def summarize_product(points):
             session = {
                 'processId': point['processId'], 'trialId': point['trialId'], 'segment': point['segment'],
                 'firstLine': point['line'], 'lastLine': point['line'], 'startObserved': started,
-                'eventCounts': {}, 'commandAcceptedCount': 0, 'voiceOutcomes': None,
+                'eventCounts': {}, 'commandAcceptedCount': 0, 'voiceOutcomes': None, 'voiceGuardReasons': None,
                 'frunkObserved': dict.fromkeys(FRUNK_STATE_KEYS),
                 'cleanupFailureObserved': False, 'microphoneCleanupConfirmed': None,
             }
@@ -272,6 +320,12 @@ def summarize_product(points):
             outcome = diagnostic['outcome']
             if outcome is not None:
                 session['voiceOutcomes'][outcome] = session['voiceOutcomes'].get(outcome, 0) + 1
+            reason = diagnostic['guardReason']
+            if reason is not None:
+                if session['voiceGuardReasons'] is None:
+                    session['voiceGuardReasons'] = {}
+                reasons = session['voiceGuardReasons']
+                reasons[reason] = reasons.get(reason, 0) + 1
         # runtime snapshot에는 이전 수동/제품 회차 bool이 남을 수 있다.
         # 이 관측 구간의 실제 전이 event와 해당 bool이 함께 있을 때만 집계한다.
         key = PRODUCT_FRUNK_EVENT_KEYS.get(event)
@@ -924,7 +978,7 @@ def connection_write(value, started, observed):
         return None
     safe = {
         'writeSequence': connection_number(value.get('writeSequence'), 1, 2**63-1),
-        'writeBusyRetryCount': connection_number(value.get('writeBusyRetryCount'), 0, 2),
+        'writeBusyRetryCount': connection_number(value.get('writeBusyRetryCount'), 0, 4),
         'writeException': allowed(value.get('writeException'), WRITE_EXCEPTIONS),
     }
     for key in ('writeType', 'writeRequestStatus', 'writeCallbackStatus'):
@@ -1240,7 +1294,7 @@ def approach_summary(value, wall, elapsed, clock_bad, version=9):
     if safe['writeSequence'] is not None and safe['writeSequence'] < 1:
         safe['writeSequence'] = None
     busy_retries = integer(value.get('writeBusyRetryCount')) if version >= 20 else None
-    safe['writeBusyRetryCount'] = busy_retries if busy_retries is not None and 0 <= busy_retries <= 2 else None
+    safe['writeBusyRetryCount'] = busy_retries if busy_retries is not None and 0 <= busy_retries <= 4 else None
     for key in WRITE_INTS:
         number = integer(value.get(key)) if version >= 10 else None
         safe[key] = number if number is not None and -(2**31) <= number < 2**31 else None
@@ -2063,6 +2117,7 @@ def main(argv=None):
                 print(f"제품 음성 진단 {json.dumps(point['productVoiceDiagnostic'], ensure_ascii=False, allow_nan=False)}")
         if any(point['productVoiceDiagnostic'] is not None for point in report['productEvents']):
             print('voiceOutcomes는 전용 사건의 정제된 outcome을 행당 한 번 집계하며 null은 구버전/미관측이지 0회가 아닙니다. ACCEPTED는 실제 마이크·stream·recognizer 정리 true가 필요하고 CLOSED는 recognizer 정리 true가 필요합니다. PREPARED의 recognizer 정리 false는 소유 중 관측이며 실패가 아닙니다. 진단은 fresh P·마이크 시작·차량 명령 허가나 물리 성공의 근거가 아닙니다.')
+            print('voiceGuardReasons는 거절 코드가 기록된 발화만 집계합니다. 종료 snapshot이나 코드 없는 FAILURE로 거절 사유를 추론하지 않습니다.')
         for session in report['productSessions']:
             print(f"연결·제품 음성 관측 세션 {json.dumps(session, ensure_ascii=False, allow_nan=False)}")
         if report['productEvents']:

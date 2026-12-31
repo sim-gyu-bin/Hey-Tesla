@@ -1,12 +1,16 @@
 # 상태 머신
 
-> 실제 `TeslaConnectionStage`·`ProductVoiceStage`와 단발 프렁크 계약을 정의한다. 연결 준비는 [v80 통합 정본](Tesla-Integration.md#v80-인증된-수면-상태의-단발-ble-깨움), 음성은 [v78 모델 연결](Tesla-Integration.md#v78-검증-모델-연결)을 따른다. 버전·설치·저장 ON/OFF·실행검증 수치는 [기기 검증 단일 정본](Device-Validation.md#현재-소스설치검증-상태)에만 둔다. 기존 v76/v78 전이표와 UWB·좌표 전이는 역사로 보존한다. 최신 실행 결과는 기기 검증 정본을 따르며 실차는 미검증이고 v79 sleep 원인·실차 해결은 미확정이다.
+> [차량 연동 기준](Tesla-Integration.md#문서-상태와-범위) · [기기 검증 상태](Device-Validation.md#현재-소스설치검증-상태)
 
 [Wiki 홈](Home.md) · [요구사항](Requirements.md) · [네이티브 아키텍처](Native-Architecture.md)
 
 ## 상태와 소유권
 
 Kotlin domain 계층이 정책 전이를 정의하고, Android 서비스가 단일 활성 세션·이벤트 처리·오디오 수명을 소유한다. UI 재생성은 세션을 새로 시작하거나 차량 명령을 다시 보내는 사건이 아니다.
+
+폰 키 근접 확정 → Gemini 또는 기기 음성 대기 → 명령 인정 → 오디오 정리 → BLE 원샷 확인·전송 → 접수·차단·결과 불명으로 구분한다. 폰 키 이탈·차량 오디오 연결·사용자 OFF는 대기를 종료한다.
+
+## 과거 버전 전이표
 
 | 상태 출처 | 실제 enum | 의미 |
 | --- | --- | --- |
@@ -24,6 +28,8 @@ Kotlin domain 계층이 정책 전이를 정의하고, Android 서비스가 단�
 기어 `UNKNOWN`은 명시 P가 아니며 음성을 봉인한다. 차량 명령 결과의 `UNKNOWN`은 별도로 **결과 불명**을 뜻한다. 전송 후 취소·만료를 미실행 보장으로 표시하지 않는다. 제품은 기본 false 별도 영속 동의와 사용자가 직접 선택한 ready 기본 비서를 요구하며 일반 진단 dry-run·수동 실차 시험과 분리한다.
 
 ## 현재 연결 준비와 음성 진입
+
+제품 `LISTENING`에서 API 키와 검증된 인터넷이 있을 때만 실시간 전사를 준비한다. 발화 감지 후 전송하되 마이크 해제·후행 검사 전에는 결과를 확정하지 않는다. 거절 시 해당 연결을 폐기하고 기존 재대기 한도를 적용한다. `RECOGNIZING` 중 온라인 오류·빈 결과는 같은 PCM으로 기기 인식하며, 기한 만료·봉인 시 두 경로 모두 명령을 낼 수 없다.
 
 | 현재 상태 | 이벤트·조건 | 다음 상태·필수 동작 |
 | --- | --- | --- |
@@ -44,7 +50,7 @@ Kotlin domain 계층이 정책 전이를 정의하고, Android 서비스가 단�
 - 기존 global 기한과 각 실제 protocol 단계 고정10초를 유지한다. BODY→WAKE→DRIVE 및 실제 인증→조회 전이는 별도 단계이며, 같은 단계의 `Waiting`이나 반복 ACK는 기한을 연장하지 않는다.
 - 초기 INVALID의 다음 조회는 새 실제 거래지만 ACK 기준 준비창·원 global을 갱신하지 않는다. 회차 전체 monotonic 역행을 감시하며 예약·실제 발급·SDK201·queue drain·late RX에서 검사한다. 새 fresh P를 수용하면 초기 예외를 영구 해제하고 이후 UNKNOWN은 즉시 봉인한다. 재조회 사건은 새 시작 시도이지 SDK 접수·P 증거가 아니다.
 - 이후 음성·단발 명령·정리는 기존 v78 모델 및 아래 불변식을 유지한다. DRIVE의 `UNKNOWN`은 P가 아니지만 위 BODY 수면 상태의 `UNKNOWN`은 깨움 생략 후 DRIVE 조회라는 차이를 보존한다.
-- 음성은 [v84 prepared owner](Tesla-Integration.md#v84-음성-발화-확인lease별-모델-준비비민감-진단)를 적용한다. `PREPARING`에서 lease 전용 모델 준비 뒤 마이크를 열고 연속120ms 유성을 확인한다. 비명령은 stream 실제 해제 뒤 같은 모델로 `PREPARING → LISTENING`하며 recognizer 보유 중 full cleanup은 false다. `RECOGNIZING`은 실제 마이크 해제 구간이다. 인정/종료에는 JNI 반환·owner full-close 확인 전 명령 인계·lease 반환을 금지한다. schema39 진단은 이 전이를 관측할 뿐 제어 권한이 아니다.
+- [v93 무터치 안내와 연결 중 모델 준비](Tesla-Integration.md#v93-무터치-안내와-연결-중-모델-준비): `WAKING_VEHICLE` 또는 `AUTHENTICATING`에서 연결 전용 모델만 준비한다. fresh P 이후 `PREPARING`에서 한 번 인계받고 진동·안정 간격 뒤 녹음 시작을 확인해야 `LISTENING`이다. 후행 관측·마이크 해제·독립 검사 통과 후에만 `RECOGNIZING`에 진입한다. 비명령은 stream 해제 후, 잘림은 PCM 폐기·오디오 정리 후 두 번까지 재대기한다. 모델 보유 중 full cleanup은 false다. 미인계 모델도 JNI 반환·해제 확인 전 예약을 반환하지 않는다.
 
 
 ## 과거 UWB·좌표 및 진단 전이

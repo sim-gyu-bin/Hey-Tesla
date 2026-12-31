@@ -1,9 +1,14 @@
 package com.heytesla.app.logging
 
-import com.heytesla.app.diagnostics.BleTrialSummaryJson
+import com.heytesla.app.logging.legacy.HistoricalReasons
+import com.heytesla.app.speech.product.ProductVoiceGuardReason
 
 /** schema33 제품 snapshot 전용 고정 코드. 원문·인식 후보·PCM·차량 식별자/시각은 받지 않는다. */
 internal object ProductServiceLog {
+    val frunkOutcomeEvents = setOf(
+        "TESLA_FRUNK_BLOCKED", "TESLA_FRUNK_FAILED", "TESLA_FRUNK_RESULT_UNKNOWN",
+        "TESLA_FRUNK_COMMAND_ACKNOWLEDGED",
+    )
     val gears = setOf("P", "R", "N", "D", "UNKNOWN")
     val wakeStages = setOf("CHECKING_VEHICLE", "WAKING_VEHICLE")
     val wakeReasons = setOf(
@@ -23,7 +28,7 @@ internal object ProductServiceLog {
         "CONNECTION_TIME_REVERSED", "CONNECTION_OWNER_UNAVAILABLE",
         "CONNECTION_PROTOCOL_RESPONSE_INVALID", "CONNECTION_PROTOCOL_START_FAILED",
         "CONNECTION_ENDED", "CONNECTION_VIN_SNAPSHOT_CHANGED",
-        "PRODUCT_VOICE_CONSENT_REQUIRED", "VOICE_PREFERENCE_FAILED",
+        "PRODUCT_VOICE_CONSENT_REQUIRED", "VOICE_PREFERENCE_FAILED", "PRODUCT_WAKE_WORD_UNAVAILABLE",
         "MIC_PERMISSION_REQUIRED", "DEFAULT_ASSISTANT_REQUIRED", "ASSISTANT_NOT_READY",
         "ASSISTANT_UNAVAILABLE", "VOICE_FGS_START_FAILED", "VOICE_FGS_START_TIMEOUT",
         "PRODUCT_VOICE_CLEANUP_FAILED_RESTART_REQUIRED", "PRODUCT_VOICE_ON_DEVICE_UNAVAILABLE",
@@ -50,8 +55,13 @@ internal object ProductServiceLog {
         "FRUNK_COMMAND_NOT_WRITTEN", "FRUNK_ACTION_REJECTED", "FRUNK_VIN_SNAPSHOT_CHANGED",
         "FRUNK_ACTION_RESPONSE_UNKNOWN", "FRUNK_OPEN_NOT_OBSERVED", "FRUNK_SEQUENCE_REQUIRED",
         "FRUNK_PROTOCOL_RESPONSE_INVALID", "FRUNK_PURPOSE_INVALID",
+        "PROXIMITY_DEPARTED", "PROXIMITY_COOLDOWN", "PROXIMITY_ACCESS_REQUIRED",
+        "CAR_BOARDED", "GEMINI_SESSION_LIMIT", "BLE_CONNECT_PERMISSION_REQUIRED", "BLE_KEY_NOT_PAIRED",
+        "PROXIMITY_NOTIFICATION_STOP", "PROXIMITY_FGS_DESTROYED", "PROXIMITY_FGS_START_DENIED",
+        "GEAR_NOT_PARK", "VEHICLE_MOVING", "DRIVE_STATE_UNAVAILABLE", "FRUNK_ALREADY_OPEN",
+        "COMMAND_TIMEOUT_UNKNOWN",
     )
 
     fun isAllowedReason(value: String): Boolean = value in reasons || value in wakeReasons ||
-        BleTrialSummaryJson.isAllowedReason(value)
+        ProductVoiceGuardReason.fromCode(value) != null || HistoricalReasons.isAllowedReason(value)
 }
