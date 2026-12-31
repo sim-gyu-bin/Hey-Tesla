@@ -47,6 +47,24 @@ class ProductVoiceTranscriptStoreTest {
         assertEquals("ProductVoiceTranscriptRecord(REDACTED)", record(text).toString())
     }
 
+    @Test fun streamingMismatchIsPrivateAndCannotStandInForReleasedCommand() {
+        val root = directory()
+        val store = ProductVoiceTranscriptStore(root)
+        val diagnostic = ProductVoiceDiagnostic("GRAMMAR_NO_MATCH", engine = VoiceEngine.GEMINI_LIVE,
+            geminiStatus = GeminiStatus.GEMINI_READY, peakRms = 812, captureMs = 571,
+            microphoneReleased = false, streamCleanupConfirmed = false, recognizerCleanupConfirmed = false)
+        val turn = record().copy(diagnostic = diagnostic, reason = "FRUNK_VOICE_GRAMMAR_NO_MATCH")
+        assertEquals(ProductVoiceTranscriptWriteResult.SAVED, store.append(turn))
+        val saved = org.json.JSONObject(root.listFiles()!!.single().readText())
+        assertEquals(turn.text, saved.getString("text"))
+        val metadata = saved.getJSONObject("diagnostic")
+        assertEquals("GEMINI_LIVE", metadata.getString("engine"))
+        assertEquals(812, metadata.getInt("peakRms"))
+        assertFalse(metadata.getBoolean("microphoneReleased"))
+        assertFalse(ProductVoiceTranscriptWriteResult.SAVED ==
+            store.append(turn.copy(diagnostic = diagnostic.copy(outcome = "ACCEPTED"))))
+    }
+
     @Test
     fun appendsWithoutChangingPriorCompletedOrIncompleteFiles() {
         val root = directory()

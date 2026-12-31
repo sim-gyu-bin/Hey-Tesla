@@ -208,9 +208,9 @@ class ProductVoiceTranscriptStore(
         val diagnostic = record.diagnostic
         val completed = when (diagnostic.outcome) {
             "EMPTY", "GRAMMAR_NO_MATCH", "ACCEPTED" ->
-                record.text != null && diagnostic.microphoneReleased == true &&
-                    diagnostic.streamCleanupConfirmed == true &&
-                    (diagnostic.outcome != "ACCEPTED" || diagnostic.recognizerCleanupConfirmed == true)
+                record.text != null && (diagnostic.isLiveMismatch ||
+                    (diagnostic.microphoneReleased == true && diagnostic.streamCleanupConfirmed == true &&
+                        (diagnostic.outcome != "ACCEPTED" || diagnostic.recognizerCleanupConfirmed == true)))
             "TRUNCATED" -> record.text == null && record.reason == ProductVoiceSession.TRUNCATED &&
                 diagnostic.decodeMs == null
             "FAILURE", "SEALED" -> record.text == null && record.reason != null
@@ -367,6 +367,9 @@ class ProductVoiceTranscriptStore(
         var microphoneReleased: Boolean? = null
         var streamCleanupConfirmed: Boolean? = null
         var recognizerCleanupConfirmed: Boolean? = null
+        var engine: VoiceEngine? = null
+        var status: GeminiStatus? = null
+        var peak: Int? = null
         val seen = readObject(reader, DIAGNOSTIC_FIELDS) { index ->
             when (index) {
                 0 -> outcome = readString(reader)
@@ -382,9 +385,15 @@ class ProductVoiceTranscriptStore(
                 10 -> microphoneReleased = readNullableBoolean(reader)
                 11 -> streamCleanupConfirmed = readNullableBoolean(reader)
                 12 -> recognizerCleanupConfirmed = readNullableBoolean(reader)
+                13 -> engine = VoiceEngine.GEMINI_LIVE.takeIf { it.name == readString(reader) } ?: invalidRecord()
+                14 -> {
+                    val code = readString(reader)
+                    status = GeminiStatus.entries.firstOrNull { it.name == code } ?: invalidRecord()
+                }
+                15 -> peak = readNullableInt(reader)?.takeIf { it in 0..32768 } ?: invalidRecord()
             }
         }
-        if (seen != 0x1fff ||
+        if (seen and 0x1fff != 0x1fff || (engine == null && (status != null || peak != null)) ||
             (utteranceBytes != null && (utteranceBytes!! !in 0..320_000 || utteranceBytes!! % 2 != 0)) ||
             !validPcmBytes(voicedBytes, utteranceBytes) || !validPcmBytes(silenceBytesAtEnd, utteranceBytes) ||
             (suppressedOnsets != null && suppressedOnsets!! < 0) ||
@@ -393,7 +402,7 @@ class ProductVoiceTranscriptStore(
         return ProductVoiceDiagnostic(
             outcome ?: invalidRecord(), utteranceBytes, voicedBytes, suppressedOnsets, silenceBytesAtEnd,
             captureMs, loadMs, decodeMs, cleanupMs, modelReused, microphoneReleased,
-            streamCleanupConfirmed, recognizerCleanupConfirmed,
+            streamCleanupConfirmed, recognizerCleanupConfirmed, engine = engine, geminiStatus = status, peakRms = peak,
         )
     }
 
@@ -455,7 +464,7 @@ class ProductVoiceTranscriptStore(
 
     companion object {
         private const val MAX_BYTES = 1_048_576L
-        private const val MAX_TEXT_CHARS = 4_096
+        internal const val MAX_TEXT_CHARS = 4_096
         private const val MAX_METADATA_CHARS = 128
         private const val MAX_RECENT = 5
         private const val MAX_ENTRIES = 4_096
@@ -470,7 +479,7 @@ class ProductVoiceTranscriptStore(
         private val DIAGNOSTIC_FIELDS = arrayOf(
             "outcome", "utteranceBytes", "voicedBytes", "suppressedOnsets", "silenceBytesAtEnd",
             "captureMs", "loadMs", "decodeMs", "cleanupMs", "modelReused", "microphoneReleased",
-            "streamCleanupConfirmed", "recognizerCleanupConfirmed",
+            "streamCleanupConfirmed", "recognizerCleanupConfirmed", "engine", "geminiStatus", "peakRms",
         )
         private val ioLock = Any()
     }

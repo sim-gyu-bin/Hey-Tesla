@@ -39,6 +39,12 @@ data class ProductVoiceDiagnostic(
     val peakRms: Int? = null,
     val geminiStatus: GeminiStatus? = null,
 ) {
+    /** 연속 스트림의 비명령 턴은 종료·해제 관측이 아니다. 명령 수락에는 적용하지 않는다. */
+    internal val isLiveMismatch: Boolean
+        get() = outcome == "GRAMMAR_NO_MATCH" && engine == VoiceEngine.GEMINI_LIVE &&
+            geminiStatus == GeminiStatus.GEMINI_READY && captureMs != null &&
+            microphoneReleased == false && streamCleanupConfirmed == false && recognizerCleanupConfirmed == false
+
     internal val recordableGuardReason: ProductVoiceGuardReason?
         get() = guardReason?.takeIf {
             outcome == "FAILURE" && utteranceBytes != null && utteranceBytes in 2..320_000 &&

@@ -61,6 +61,7 @@ import com.heytesla.app.speech.product.ProductVoiceModels
 import com.heytesla.app.speech.product.ProductVoicePreload
 import com.heytesla.app.speech.product.ProductVoiceSession
 import com.heytesla.app.speech.product.ProductVoiceStage
+import com.heytesla.app.speech.product.VoiceEngine
 import com.heytesla.app.speech.product.ProductVoiceState
 import com.heytesla.app.speech.product.ProductVoiceTranscriptReadResult
 import com.heytesla.app.speech.product.ProductVoiceTranscriptRecord
@@ -80,6 +81,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -126,6 +129,12 @@ class DiagnosticApp : Application() {
     override fun onCreate() {
         super.onCreate()
         runtime = DiagnosticRuntime(this)
+        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
+            runtime.state.map { it.detectionOn }.distinctUntilChanged().collect { on ->
+                // 런처 갱신 실패가 감지 서비스에 영향을 주지 않게 한다.
+                try { DetectionWidget.update(this@DiagnosticApp, on) } catch (_: RuntimeException) { }
+            }
+        }
     }
 }
 
@@ -426,14 +435,14 @@ class DiagnosticRuntime private constructor(
 
     // ── 스캔 없는 근접 감지 + 서비스 ON/OFF ────────────────────────────────────
 
-    fun setVehicleServiceEnabled(enabled: Boolean) {
+    fun setVehicleServiceEnabled(enabled: Boolean, widget: WidgetToggleActivity? = null) {
         check(Looper.myLooper() == Looper.getMainLooper())
         if (!enabled) {
             stopProximityService("DISABLED")
             return
         }
         if (state.value.serviceActive || guardStartPending) return
-        startProximityService(restoring = false)
+        startProximityService(restoring = false, widget = widget)
     }
 
     fun vehicleServiceBlockedReason(requireVisible: Boolean = true): String? {
@@ -449,9 +458,9 @@ class DiagnosticRuntime private constructor(
         return null
     }
 
-    private fun startProximityService(restoring: Boolean) {
+    private fun startProximityService(restoring: Boolean, widget: WidgetToggleActivity? = null) {
         refresh()
-        val blocked = vehicleServiceBlockedReason(requireVisible = !restoring)
+        val blocked = vehicleServiceBlockedReason(requireVisible = !restoring && widget?.resumed() != true)
         if (blocked != null) {
             if (guardService != null) stopProximityService(blocked)
             else update { it.copy(serviceStopReason = blocked) }
@@ -818,10 +827,10 @@ class DiagnosticRuntime private constructor(
         check(Looper.myLooper() == Looper.getMainLooper())
         val lease = productVoiceLease ?: return
         if (lease.id != id || lease.service !== service) return
-        val utterance = if ((value.utteranceBytes ?: 0) > 0 && value.outcome != "PREPARED" &&
-            value.outcome != "CLOSED"
-        ) ++lease.utterance else null
         val normal = value.outcome == "EMPTY" || value.outcome == "GRAMMAR_NO_MATCH" || value.outcome == "ACCEPTED"
+        val utterance = if ((normal && value.engine == VoiceEngine.GEMINI_LIVE) ||
+            ((value.utteranceBytes ?: 0) > 0 && value.outcome != "PREPARED" && value.outcome != "CLOSED")
+        ) ++lease.utterance else null
         val blocked = if (normal && utterance != null) {
             val readinessReason = when {
                 lease.sealed -> state.value.productVoice.reason ?: "LEASE_LOST"
@@ -835,6 +844,8 @@ class DiagnosticRuntime private constructor(
                 }
             }
             readinessReason ?: when {
+                value.isLiveMismatch && state.value.productVoice.stage == ProductVoiceStage.LISTENING &&
+                    text != null -> null
                 value.microphoneReleased != true || value.streamCleanupConfirmed != true ||
                     (value.outcome == "ACCEPTED" && value.recognizerCleanupConfirmed != true) ->
                     "PRODUCT_VOICE_CLEANUP_FAILED_RESTART_REQUIRED"

@@ -146,8 +146,15 @@ internal class ProductVoiceController(
                 val started = now()
                 val readGemini = gemini
                 if (readGemini != null) {
-                    val stream = GeminiLiveStream(phrases, now)
                     val interruption = AtomicReference<String?>()
+                    val stream = GeminiLiveStream(phrases, now) { turn ->
+                        scope.launch {
+                            if (!finished && turnStop === interruption && checkAllowed() == null &&
+                                interruption.get() == null && state.stage == ProductVoiceStage.LISTENING) {
+                                diagnostic(turn.diagnostic, turn.text, "FRUNK_VOICE_GRAMMAR_NO_MATCH")
+                            }
+                        }
+                    }
                     turnStop = interruption
                     activeGemini = stream
                     try {
@@ -185,11 +192,12 @@ internal class ProductVoiceController(
                                         publish(ProductVoiceState(ProductVoiceStage.LISTENING))
                                 }
                             }) { chunk, count, at ->
+                            if (session.reachedGeminiLimit(at - leaseStart)) return@record true
                             if (at - networkCheck >= 500L) {
                                 networkCheck = at
                                 stream.networkReady { ProductTranscription.online(app) }
                             }
-                            at - leaseStart !in 0 until GeminiLiveStream.MAX_SESSION_MS || stream.consume(chunk, count, at)
+                            stream.consume(chunk, count, at)
                         }
                         stream.close()
                         session.captureFinished(captured.microphoneReleased, captured.cleanupConfirmed)
@@ -200,18 +208,17 @@ internal class ProductVoiceController(
                             session.stop(requireNotNull(pause))
                             break
                         }
-                        val first = stream.commandStartedAt
-                        if (first == null || stream.failure != null) {
+                        val turn = stream.acceptedTurn
+                        if (turn == null || stream.failure != null) {
                             diagnostic(ProductVoiceDiagnostic("FAILURE", captureMs = elapsed(captureStarted),
                                 engine = VoiceEngine.GEMINI_LIVE, geminiStatus = stream.failure))
                             if (!session.retryCapture(checkAllowed())) break
                             gemini = null
                             continue
                         }
-                        val command = requireNotNull(stream.confirmedText)
-                        if (session.acceptStream(command, first, now()) == ProductVoiceSession.Decision.ACCEPTED) {
-                            acceptedDiagnostic = ProductVoiceDiagnostic("ACCEPTED", captureMs = elapsed(captureStarted),
-                                engine = VoiceEngine.GEMINI_LIVE, geminiStatus = GeminiStatus.GEMINI_READY)
+                        if (session.acceptStream(turn.text, turn.startedAt, now()) == ProductVoiceSession.Decision.ACCEPTED) {
+                            acceptedDiagnostic = turn.diagnostic
+                            acceptedText = turn.text
                         }
                         break
                     } finally {
@@ -497,8 +504,7 @@ internal class ProductVoiceController(
 
     private fun checkAllowed(): String? {
         val reason = session.stopReason.get() ?: try {
-            if (geminiKey != null && now() - leaseStart !in 0 until GeminiLiveStream.MAX_SESSION_MS)
-                "GEMINI_SESSION_LIMIT"
+            if (geminiKey != null && session.reachedGeminiLimit(now() - leaseStart)) session.stopReason.get()
             else allowed() ?: ProductMicCapture.safetyReason(app, audioManager)
         } catch (_: Exception) {
             "PRODUCT_VOICE_READINESS_UNKNOWN"

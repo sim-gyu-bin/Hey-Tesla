@@ -342,6 +342,17 @@ class ProductVoiceDiagnosticTests(unittest.TestCase):
                             for point in report['productEvents']))
         self.assertEqual(report['reportVersion'], 1)
 
+    def test_live_mismatch_is_not_microphone_release_or_acceptance(self):
+        row = self.row('GRAMMAR_NO_MATCH', engine='GEMINI_LIVE', geminiStatus='GEMINI_READY',
+                       captureMs=720, peakRms=987, microphoneReleased=False,
+                       streamCleanupConfirmed=False, recognizerCleanupConfirmed=False)
+        report = parse(self.start(), row)
+        diagnostic = report['productEvents'][1]['productVoiceDiagnostic']
+        self.assertEqual(diagnostic['outcome'], 'GRAMMAR_NO_MATCH')
+        self.assertEqual(diagnostic['peakRms'], 987)
+        self.assertFalse(diagnostic['microphoneReleased'])
+        self.assertEqual(report['productSessions'][0]['commandAcceptedCount'], 0)
+
     def test_cleanup_false_missing_or_wrong_type_cannot_forge_accepted_or_closed(self):
         for outcome in ('EMPTY', 'GRAMMAR_NO_MATCH', 'ACCEPTED', 'CLOSED'):
             required = ['recognizerCleanupConfirmed'] if outcome == 'CLOSED' else [

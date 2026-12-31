@@ -96,7 +96,7 @@ class GeminiLiveStreamTest {
         socket.final("헤이 테슬라 프렁크 열어줘", false); now += 3999
         assertFalse(stream.consume(pcm, 0, now))
         assertTrue(stream.consume(pcm, 0, ++now))
-        assertEquals(phrases.normalizedSentence, stream.confirmedText)
+        assertEquals(phrases.displaySentence, stream.acceptedTurn?.text)
         stream.close(); assertTrue(socket.canceled)
     }
 
@@ -105,28 +105,87 @@ class GeminiLiveStreamTest {
         val stream = GeminiLiveStream(SpeechCommandPhrases, { now }, socket)
         assertTrue(stream.connect(read) { true })
         stream.consume(pcm, pcm.size, now)
-        for (text in listOf("오늘 날씨", "프렁크 열지 마", "트렁크 열어줘", "프렁크 열어줘 아니", "취소")) {
+        for (text in listOf("오늘 날씨", "프렁크 열지마", "트렁크 열어줘", "프렁크 열어줘 아니 취소", "취소")) {
             socket.final(text); now += 1300
             assertFalse(stream.consume(pcm, pcm.size, now))
         }
         socket.event(""""interimInputTranscription":{"text":"프렁크 열어줘"},"turnComplete":true""")
         now += 4000; assertFalse(stream.consume(pcm, 0, now))
-        socket.final("프렁크 열어줘"); socket.event(""""interrupted":true""")
-        now += 1100; assertFalse(stream.consume(pcm, 0, now))
-        socket.final("프렁크 열어줘"); now += 700; socket.final("아니")
-        now += 1000; assertFalse(stream.consume(pcm, 0, now))
-        socket.final("프렁크", false); socket.final(" 열어줘.")
-        now += 999; assertFalse(stream.consume(pcm, 0, now))
-        assertTrue(stream.consume(pcm, 0, ++now))
+        socket.transcript("프렁크 열어줘"); socket.event(""""interrupted":true""")
+        now += 4000; assertFalse(stream.consume(pcm, 0, now))
+        socket.transcript("프렁크 열어줘"); now += 700; socket.final(" 아니 취소")
+        assertFalse(stream.consume(pcm, 0, now))
+        socket.transcript("프렁크")
+        assertFalse(stream.consume(pcm, 0, now))
+        socket.final(" 열어줘.")
+        assertTrue(stream.consume(pcm, 0, now))
         assertEquals(1, socket.opens)
         stream.close()
         val session = prepared()
         assertTrue(session.beginCapture())
-        val text = requireNotNull(stream.confirmedText)
-        val first = requireNotNull(stream.commandStartedAt)
+        val accepted = requireNotNull(stream.acceptedTurn)
+        val text = accepted.text
+        val first = accepted.startedAt
         assertEquals(ProductVoiceSession.Decision.STOP, session.acceptStream(text, first, now))
         session.captureFinished(true, true)
         assertEquals(ProductVoiceSession.Decision.ACCEPTED, session.acceptStream(text, first, now))
+    }
+
+    @Test fun mismatchUsesWholeTurnAndNextCommandKeepsSocketButNotPreviousPeak() = runBlocking {
+        val socket = Socket()
+        val rejected = mutableListOf<GeminiTurn>()
+        GeminiLiveStream(SpeechCommandPhrases, { now }, socket) { rejected.add(it) }.use { stream ->
+            assertTrue(stream.connect(read) { true })
+            stream.consume(pcm, pcm.size, now)
+            socket.activity("ACTIVITY_START")
+            stream.consume(pcm, pcm.size, now)
+            socket.transcript("프렁크 열어")
+            now += 730
+            socket.transcript("줘 아니.")
+            socket.event(""""generationComplete":true""")
+            socket.activity("ACTIVITY_END")
+            val mismatch = rejected.single()
+            assertEquals("프렁크 열어줘 아니.", mismatch.text)
+            assertEquals(730L, mismatch.diagnostic.captureMs)
+            assertTrue(requireNotNull(mismatch.diagnostic.peakRms) > 0)
+            assertEquals(VoiceEngine.GEMINI_LIVE, mismatch.diagnostic.engine)
+            assertTrue(mismatch.diagnostic.isLiveMismatch)
+            val field = buildString { ProductVoiceDiagnosticJson.appendTo(this, mismatch.diagnostic) }
+            assertEquals("GRAMMAR_NO_MATCH", JSONObject(field).getString("outcome"))
+            assertFalse(field.contains(mismatch.text))
+            assertFalse(socket.canceled)
+            assertNull(stream.acceptedTurn)
+            socket.activity("ACTIVITY_START")
+            pcm.fill(0)
+            stream.consume(pcm, pcm.size, now)
+            socket.transcript("어, 프렁")
+            socket.transcript("크를 좀 열어")
+            now += 520
+            socket.final("주세요.")
+            assertTrue(stream.consume(pcm, 0, now))
+            val accepted = requireNotNull(stream.acceptedTurn)
+            assertEquals("어, 프렁크를 좀 열어주세요.", accepted.text)
+            assertEquals("ACCEPTED", accepted.diagnostic.outcome)
+            assertEquals(520L, accepted.diagnostic.captureMs)
+            assertEquals(0, accepted.diagnostic.peakRms)
+            assertEquals(VoiceEngine.GEMINI_LIVE, accepted.diagnostic.engine)
+            assertEquals(1, socket.opens)
+        }
+    }
+
+    @Test fun longChatterCannotBeReducedToACommandAndInterimIsNotSaved() = runBlocking {
+        val socket = Socket()
+        val rejected = mutableListOf<GeminiTurn>()
+        GeminiLiveStream(SpeechCommandPhrases, { now }, socket) { rejected.add(it) }.use { stream ->
+            assertTrue(stream.connect(read) { true })
+            stream.consume(pcm, pcm.size, now)
+            socket.event(""""interimInputTranscription":{"text":"프렁크 열어줘"},"turnComplete":true""")
+            assertTrue(rejected.isEmpty())
+            socket.transcript("가".repeat(129))
+            socket.final("프렁크 열어줘")
+            assertEquals("GRAMMAR_NO_MATCH", rejected.single().diagnostic.outcome)
+            assertFalse(stream.consume(pcm, 0, now + 4000))
+        }
     }
 
     private suspend fun listening(socket: Socket) = GeminiLiveStream(SpeechCommandPhrases, { now }, socket).apply {
@@ -134,17 +193,19 @@ class GeminiLiveStreamTest {
         assertFalse(consume(pcm, pcm.size, now))
     }
 
-    @Test fun generationCompleteStartsGraceOnceDespiteLaterActivityEnd() = runBlocking {
+    @Test fun generationCompleteAcceptsImmediatelyAndStopsSendingAudio() = runBlocking {
         val socket = Socket()
         listening(socket).use { stream ->
             socket.transcript("프렁크 열어 줘.")
-            socket.event(""""generationComplete":true""")
-            now += 150
-            socket.activity("ACTIVITY_END")
-            now += 849
             assertFalse(stream.consume(pcm, 0, now))
-            assertTrue(stream.consume(pcm, 0, ++now))
-            assertEquals(SpeechCommandPhrases.normalizedSentence, stream.confirmedText)
+            val packetsBefore = socket.audioPackets
+            socket.event(""""generationComplete":true""")
+            val accepted = requireNotNull(stream.acceptedTurn)
+            assertEquals("프렁크 열어 줘.", accepted.text)
+            assertTrue(stream.consume(pcm, pcm.size, now))
+            assertEquals(packetsBefore, socket.audioPackets)
+            socket.activity("ACTIVITY_END")
+            assertSame(accepted, stream.acceptedTurn)
         }
     }
 
@@ -160,28 +221,27 @@ class GeminiLiveStreamTest {
             socket.transcript(" 프렁크 열어 줘.")
             socket.event(""""generationComplete":true""")
             socket.activity("ACTIVITY_END")
-            now += 1000
             assertTrue(stream.consume(pcm, 0, now))
-            assertEquals(commandAt, stream.commandStartedAt)
-            assertEquals(SpeechCommandPhrases.normalizedSentence, stream.confirmedText)
+            assertEquals(commandAt, stream.acceptedTurn?.startedAt)
+            assertEquals("프렁크 열어 줘.", stream.acceptedTurn?.text?.trim())
         }
     }
 
-    @Test fun activityStartCancelsPendingCommandBeforeCancellationTextArrives() = runBlocking {
-        val socket = Socket()
-        listening(socket).use { stream ->
-            socket.transcript("프렁크 열어 줘.")
-            socket.activity("ACTIVITY_END")
-            now += 600
-            socket.activity("ACTIVITY_START", withContent = false)
-            now += 400
-            assertFalse(stream.consume(pcm, 0, now))
-            socket.transcript(" 아니.")
-            socket.activity("ACTIVITY_END", withContent = false)
-            now += 4000
-            assertFalse(stream.consume(pcm, 0, now))
-            assertNull(stream.commandStartedAt)
-            assertNull(stream.confirmedText)
+    @Test fun explicitCompletionAndSilenceFallbackRejectExpiredCommand() = runBlocking {
+        for (completionSignal in listOf(true, false)) {
+            val socket = Socket()
+            listening(socket).use { stream ->
+                socket.activity("ACTIVITY_START")
+                now += 3_000L
+                socket.transcript("프렁크")
+                now += 3_000L
+                socket.transcript(" 열어 줘.")
+                now += 4_000L
+                if (completionSignal) socket.event(""""generationComplete":true""")
+                assertFalse(stream.consume(pcm, 0, now))
+                assertNull(stream.acceptedTurn)
+                assertFalse(socket.canceled)
+            }
         }
     }
 
@@ -190,9 +250,8 @@ class GeminiLiveStreamTest {
         listening(socket).use { stream ->
             socket.transcript("프렁크 열어 줘.")
             socket.activity("ACTIVITY_END", withContent = false)
-            now += 1000
+            assertEquals("프렁크 열어 줘.", stream.acceptedTurn?.text)
             assertTrue(stream.consume(pcm, 0, now))
-            assertEquals(SpeechCommandPhrases.normalizedSentence, stream.confirmedText)
         }
     }
 
@@ -206,14 +265,14 @@ class GeminiLiveStreamTest {
             val socket = Socket()
             val stream = GeminiLiveStream(SpeechCommandPhrases, { now }, socket)
             assertTrue(stream.connect(read) { true }); assertTrue(session.beginCapture())
-            stream.consume(pcm, pcm.size, now); socket.final("프렁크 열어줘")
+            stream.consume(pcm, pcm.size, now); socket.transcript("프렁크 열어줘")
             stream.close(); session.captureFinished(true, true)
             assertTrue(session.retryInterrupted(reason, null)); assertTrue(socket.canceled)
             val modes = ArrayDeque(listOf(AudioManager.MODE_IN_CALL, AudioManager.MODE_IN_COMMUNICATION, AudioManager.MODE_NORMAL))
             var waited = 0L
             assertTrue(awaitAudioReady(reason, { true }, { modes.removeFirst() }) { waited += it })
             assertEquals(if (reason == ProductVoiceSession.SILENCED) 2000L else 1000L, waited)
-            now += waited; assertNull(stream.commandStartedAt); assertTrue(session.canCapture)
+            now += waited; assertNull(stream.acceptedTurn); assertTrue(session.canCapture)
         }
     }
 
@@ -224,9 +283,9 @@ class GeminiLiveStreamTest {
             val connected = stream.connect(read) { code != 0 }
             assertEquals(code == 101, connected)
             if (connected) {
-                stream.consume(pcm, pcm.size, now); socket.final("프렁크 열어줘")
+                stream.consume(pcm, pcm.size, now); socket.transcript("프렁크 열어줘")
                 socket.listener.onFailure(socket, IOException("private failure"), null)
-                assertTrue(stream.consume(pcm, 0, now + 2000)); assertNull(stream.confirmedText)
+                assertTrue(stream.consume(pcm, 0, now + 2000)); assertNull(stream.acceptedTurn)
             }
             assertEquals(if (code == 0) 0 else 1, socket.opens)
             val reason = when (code) {

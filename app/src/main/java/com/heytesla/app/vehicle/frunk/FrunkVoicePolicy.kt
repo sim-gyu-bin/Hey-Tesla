@@ -1,5 +1,6 @@
 package com.heytesla.app.vehicle.frunk
 
+import com.heytesla.app.speech.SpeechCommandDecision
 import com.heytesla.app.speech.SpeechCommandParser
 import com.heytesla.app.speech.SpeechCommandPhrases
 import com.heytesla.app.speech.SpeechCommandPhraseSet
@@ -36,9 +37,9 @@ internal class FrunkVoicePolicy(
         // 전체 허용 문법만 비교한다. 공백·구두점 외의 부정·추가어는 제거하지 않는다.
         val normalized = candidates.map(SpeechCommandParser::normalize)
         if (normalized.any(::containsCancellation)) return reject("FRUNK_VOICE_CANCELED")
-        val index = candidates.indices.firstOrNull {
-            candidates[it].length <= SpeechCommandParser.MAX_NORMALIZED_LENGTH &&
-                normalized[it] == phrases.normalizedSentence
+        if (normalized.any(SpeechCommandParser::containsForbidden)) return reject("FRUNK_VOICE_GRAMMAR_BLOCKED")
+        val index = normalized.indices.firstOrNull {
+            SpeechCommandParser.decideNormalized(normalized[it], phrases) == SpeechCommandDecision.FRUNK_OPEN_CANDIDATE
         } ?: return reject("FRUNK_VOICE_GRAMMAR_BLOCKED")
         val score = if (confidence != null && scoresAvailable(confidence)) {
             if (confidence.size != candidates.size) return reject("FRUNK_VOICE_CONFIDENCE_BLOCKED")

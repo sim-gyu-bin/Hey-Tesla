@@ -160,7 +160,7 @@ PRODUCT_REASONS = REASONS | set((
     'PRODUCT_VOICE_UTTERANCE_INCOMPLETE', 'PRODUCT_VOICE_PCM_INCOMPLETE',
     'PRODUCT_VOICE_RECOGNITION_FAILED', 'PRODUCT_VOICE_FAILED', 'PRODUCT_VOICE_STATE_FAILED',
     'PRODUCT_VOICE_READINESS_UNKNOWN', 'PRODUCT_VOICE_AUDIO_MODE_BLOCKED',
-    'PRODUCT_VOICE_AUDIO_STATE_UNKNOWN', 'PRODUCT_VOICE_STOPPED',
+    'PRODUCT_VOICE_AUDIO_STATE_UNKNOWN', 'PRODUCT_VOICE_STOPPED', 'GEMINI_SESSION_LIMIT',
     'PRODUCT_VOICE_NOTIFICATION_STOP', 'PRODUCT_VOICE_NOTIFICATION_FAILED',
     'PRODUCT_VOICE_SERVICE_REJECTED', 'PRODUCT_VOICE_MIC_FGS_DENIED',
     'PRODUCT_VOICE_FGS_START_DENIED', 'PRODUCT_VOICE_SERVICE_FAILED',
@@ -261,7 +261,14 @@ def product_voice_diagnostic(value, version, event):
     safe['guardReason'] = (allowed(value.get('guardReason'), PRODUCT_VOICE_GUARD_REASONS)
                            if outcome == 'FAILURE' and utterance and audio_clean and value.get('decodeMs') is None
                            else None)
-    if ((outcome in {'EMPTY', 'GRAMMAR_NO_MATCH', 'ACCEPTED'} and not audio_clean) or
+    peak = integer(value.get('peakRms'))
+    if peak is not None and 0 <= peak <= 32768 and outcome not in {None, 'PREPARED', 'CLOSED'}:
+        safe['peakRms'] = peak
+    live_mismatch = (outcome == 'GRAMMAR_NO_MATCH' and safe.get('engine') == 'GEMINI_LIVE'
+                     and safe.get('geminiStatus') == 'GEMINI_READY' and safe['captureMs'] is not None
+                     and safe['microphoneReleased'] is False and safe['streamCleanupConfirmed'] is False
+                     and safe['recognizerCleanupConfirmed'] is False)
+    if ((outcome in {'EMPTY', 'GRAMMAR_NO_MATCH', 'ACCEPTED'} and not audio_clean and not live_mismatch) or
             (outcome in {'ACCEPTED', 'CLOSED'} and safe['recognizerCleanupConfirmed'] is not True)):
         safe['outcome'] = None
     if safe['guardReason'] and 'engine' not in safe:

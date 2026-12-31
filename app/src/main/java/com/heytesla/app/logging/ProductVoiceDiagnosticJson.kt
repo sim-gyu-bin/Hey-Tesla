@@ -14,7 +14,7 @@ internal object ProductVoiceDiagnosticJson {
         val audioClean = diagnostic.microphoneReleased == true && diagnostic.streamCleanupConfirmed == true
         val outcome = diagnostic.outcome.takeIf {
             it in outcomes && when (it) {
-                "EMPTY", "GRAMMAR_NO_MATCH" -> audioClean
+                "EMPTY", "GRAMMAR_NO_MATCH" -> audioClean || diagnostic.isLiveMismatch
                 "ACCEPTED" -> audioClean && diagnostic.recognizerCleanupConfirmed == true
                 "CLOSED" -> diagnostic.recognizerCleanupConfirmed == true
                 else -> true
@@ -33,11 +33,11 @@ internal object ProductVoiceDiagnosticJson {
         append(",\"microphoneReleased\":").append(diagnostic.microphoneReleased)
         append(",\"streamCleanupConfirmed\":").append(diagnostic.streamCleanupConfirmed)
         append(",\"recognizerCleanupConfirmed\":").append(diagnostic.recognizerCleanupConfirmed)
-        // 캡처 레벨·라우팅은 일반 관측에만 추가하고 전용 원문 파일의 schema2는 유지한다.
-        if (includeGuardReason && captureOutcome) {
+        val live = diagnostic.engine == VoiceEngine.GEMINI_LIVE
+        if ((includeGuardReason || live) && captureOutcome) {
             diagnostic.peakRms?.takeIf { it in 0..32768 }?.let { append(",\"peakRms\":").append(it) }
         }
-        if (includeGuardReason && (captureOutcome || diagnostic.engine == VoiceEngine.GEMINI_LIVE) && diagnostic.engine != null) {
+        if ((live || (includeGuardReason && captureOutcome)) && diagnostic.engine != null) {
             append(",\"engine\":").append(FieldJson.quote(diagnostic.engine.name))
             if (diagnostic.engine == VoiceEngine.GEMINI_LIVE && diagnostic.geminiStatus != null) {
                 append(",\"geminiStatus\":").append(FieldJson.quote(diagnostic.geminiStatus.name))

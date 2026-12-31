@@ -1,5 +1,6 @@
 package com.heytesla.app.speech.product
 
+import com.heytesla.app.speech.SpeechCommandDecision
 import com.heytesla.app.speech.SpeechCommandParser
 import com.heytesla.app.speech.SpeechCommandPhraseSet
 import com.heytesla.app.vehicle.frunk.FrunkVoicePolicy
@@ -31,11 +32,15 @@ private object GoogleLive : GeminiTransport {
     override fun open(request: Request, listener: WebSocketListener) = client.newWebSocket(request, listener)
 }
 
-/** 통화로 중단되기 전까지 한 소켓. 명령과 일치하는 접두사만 기억하고 잡담은 보관하지 않는다. */
+/** 원문은 전용 결과 저장 경로에만 전달하고 일반 진단과 분리한다. */
+internal class GeminiTurn(val text: String, val startedAt: Long, val diagnostic: ProductVoiceDiagnostic)
+
+/** 한 소켓에서 확정 전사 조각을 턴 단위로만 판정한다. */
 internal class GeminiLiveStream(
     private val phrases: SpeechCommandPhraseSet,
     private val now: () -> Long,
     private val transport: GeminiTransport = GoogleLive,
+    private val onMismatch: (GeminiTurn) -> Unit = {},
 ) : WebSocketListener(), AutoCloseable {
     private val setup = CompletableDeferred<Boolean>()
     private var socket: WebSocket? = null
@@ -45,16 +50,15 @@ internal class GeminiLiveStream(
     private var filled = 0
     private var started: Long? = null
     private var lastText = 0L
-    private var prefix: String? = ""
+    private val transcript = StringBuilder()
+    private var invalid = false
+    private var peak = CapturePeakRms()
+    private var captureStart: Long? = null
     private var sentAudio = false
     private var interim = false
-    private var complete = false
-    private var pendingSince: Long? = null
     @Volatile var failure: GeminiStatus? = null
         private set
-    var confirmedText: String? = null
-        private set
-    @Volatile var commandStartedAt: Long? = null
+    @Volatile var acceptedTurn: GeminiTurn? = null
         private set
 
     suspend fun connect(read: () -> GeminiKey?, online: () -> Boolean): Boolean {
@@ -89,7 +93,7 @@ internal class GeminiLiveStream(
     override fun onMessage(webSocket: WebSocket, bytes: ByteString) = onMessage(webSocket, bytes.utf8())
 
     @Synchronized override fun onMessage(webSocket: WebSocket, text: String) {
-        if (closed || commandStartedAt != null) return
+        if (closed || acceptedTurn != null) return
         val message = try { JSONObject(text) } catch (_: Exception) { fail(GeminiStatus.GEMINI_CLOSED); return }
         if (message.has("error") || message.has("goAway")) {
             fail(when (message.optJSONObject("error")?.optInt("code")) {
@@ -106,35 +110,62 @@ internal class GeminiLiveStream(
         val content = message.optJSONObject("serverContent")
         if (content?.optBoolean("interrupted") == true) { reset(); return }
         val activity = message.optJSONObject("voiceActivity")?.optString("type")
-        // 다음 발화의 전사가 늦게 도착해도 시작 신호만으로 유예 중인 명령을 취소한다.
-        if (activity == "ACTIVITY_START" && (complete || pendingSince != null)) reset()
         val at = now()
+        if (activity == "ACTIVITY_START" && started == null) {
+            started = at
+            lastText = at
+            captureStart = at
+            peak = CapturePeakRms()
+        }
         val input = content?.optJSONObject("inputTranscription")
         val partial = content?.has("interimInputTranscription") == true || input?.opt("finished") == false
         if (input != null || partial) {
-            if (complete || at - lastText >= SILENCE_MS) reset()
+            if (started != null && at - lastText >= SILENCE_MS) reset()
             if (started == null) started = at
             lastText = at
             interim = partial
             val fragment = input?.opt("text") as? String
             if (!partial) {
-                prefix = prefix?.let { previous ->
-                    if (fragment == null || fragment.length > SpeechCommandParser.MAX_NORMALIZED_LENGTH) null
-                    else (previous + SpeechCommandParser.normalize(fragment)).takeIf(phrases.normalizedSentence::startsWith)
-                }
+                // 잘린 접두사나 뒷부분만으로 명령을 만들지 않는다.
+                if (fragment == null || fragment.length > ProductVoiceTranscriptStore.MAX_TEXT_CHARS - transcript.length) {
+                    invalid = true
+                } else if (!invalid) transcript.append(fragment)
             }
         }
-        // 같은 턴의 generationComplete와 ACTIVITY_END가 따로 와도 첫 완료 시각을 유지한다.
         val ended = content?.optBoolean("turnComplete") == true ||
             content?.optBoolean("generationComplete") == true || activity == "ACTIVITY_END"
-        if (ended && !complete && started != null) {
-            complete = true
-            pendingSince = at
+        if (ended) finishTurn(at)
+    }
+
+    private fun finishTurn(at: Long, captureEnd: Long = at) {
+        val first = started ?: return
+        if (interim || invalid || transcript.isBlank()) {
+            reset()
+            return
         }
+        val text = transcript.toString()
+        val candidate = SpeechCommandParser.decide(text, phrases) == SpeechCommandDecision.FRUNK_OPEN_CANDIDATE
+        if (candidate && at - first !in 0 until FrunkVoicePolicy.COMMAND_MS) {
+            reset()
+            return
+        }
+        val turn = GeminiTurn(text, first, ProductVoiceDiagnostic(
+            outcome = if (candidate) "ACCEPTED" else "GRAMMAR_NO_MATCH",
+            engine = VoiceEngine.GEMINI_LIVE, geminiStatus = GeminiStatus.GEMINI_READY,
+            captureMs = (captureEnd - (captureStart ?: first)).coerceAtLeast(0), peakRms = peak.value(),
+            microphoneReleased = false, streamCleanupConfirmed = false, recognizerCleanupConfirmed = false,
+        ))
+        reset()
+        if (candidate) acceptedTurn = turn else onMismatch(turn)
     }
 
     private fun reset() {
-        started = null; prefix = ""; interim = false; complete = false; pendingSince = null
+        started = null
+        transcript.clear()
+        invalid = false
+        interim = false
+        captureStart = null
+        peak = CapturePeakRms()
     }
 
     fun networkReady(online: () -> Boolean): Boolean {
@@ -144,8 +175,12 @@ internal class GeminiLiveStream(
 
     /** AudioRecord 스레드에서 호출한다. true면 캡처를 종료하고 반드시 해제한 뒤에만 판정한다. */
     @Synchronized fun consume(chunk: ByteArray, count: Int, at: Long): Boolean {
-        if (closed) return true
+        if (closed || acceptedTurn != null) return true
         if (!ready) return false
+        if (count > 0) {
+            if (captureStart == null) captureStart = at
+            peak.accept(chunk, count)
+        }
         var offset = 0
         while (offset < count) {
             val n = minOf(pcm.size - filled, count - offset)
@@ -162,18 +197,9 @@ internal class GeminiLiveStream(
                 sentAudio = true
             }
         }
-        val first = started ?: return false
-        // 짧은 서버 턴 분할 뒤의 취소도 우선한다. 완료 신호가 없는 스트림은 확정 전사 후 4초 대기.
-        if (pendingSince?.let { at - it >= 1000L } ?: (at - lastText >= SILENCE_MS)) {
-            val text = prefix
-            if (!interim && text != null && text == phrases.normalizedSentence &&
-                !FrunkVoicePolicy.containsCancellation(text) && at - first in 0 until FrunkVoicePolicy.COMMAND_MS) {
-                confirmedText = text
-                commandStartedAt = first
-            }
-            reset()
-        }
-        return commandStartedAt != null
+        // 완료 신호가 누락돼도 최종 판정 시각에 발화 기한을 확인한다.
+        if (started != null && at - lastText >= SILENCE_MS) finishTurn(at, captureEnd = lastText)
+        return acceptedTurn != null
     }
 
     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {

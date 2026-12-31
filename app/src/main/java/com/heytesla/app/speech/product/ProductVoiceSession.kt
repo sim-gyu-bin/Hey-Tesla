@@ -41,6 +41,13 @@ internal class ProductVoiceSession(private val phrases: SpeechCommandPhraseSet =
         return true
     }
 
+    /** 캡처 스레드에서는 종료 사유만 봉인한다. 로컬 재대기에 앞서 Main에서도 확인한다. */
+    fun reachedGeminiLimit(elapsedMs: Long): Boolean {
+        if (elapsedMs in 0 until GeminiLiveStream.MAX_SESSION_MS) return false
+        stopReason.compareAndSet(null, "GEMINI_SESSION_LIMIT")
+        return true
+    }
+
     fun stop(reason: String) {
         stopReason.compareAndSet(null, reason)
         gate?.cancel(requireNotNull(stopReason.get()))

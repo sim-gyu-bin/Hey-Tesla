@@ -16,9 +16,11 @@ class FrunkVoiceRecognitionTest {
         }
         assertEquals(FrunkVoicePolicy.Phase.ACCEPTED, command("안녕자동차 프렁크 열어 줘!").phase)
         for (sentence in listOf(SpeechCommandPhrases.displaySentence, "안녕 자동차 트렁크 열어줘",
-            "안녕 자동차 브렁크 열어줘", "안녕 자동차 프랑크 열어줘", "안녕 자동차 프렁크 열어줘요")) {
+            "안녕 자동차 브렁크 열어줘", "안녕 자동차 프랑크 열어줘", "안녕 자동차 프렁크 열어줘요 아니")) {
             assertEquals("FRUNK_VOICE_GRAMMAR_BLOCKED", command(sentence).reason)
         }
+        assertEquals(FrunkVoicePolicy.Phase.ACCEPTED, command("음 안녕 자동차 프렁크를 좀 열어주세요").phase)
+        assertEquals("FRUNK_VOICE_GRAMMAR_BLOCKED", command(custom.displaySentence, "트렁크 열어줘").reason)
         for (cancel in listOf("취소", "열지 마")) {
             val gate = command(custom.displaySentence, cancel)
             assertEquals("FRUNK_VOICE_CANCELED", gate.reason)

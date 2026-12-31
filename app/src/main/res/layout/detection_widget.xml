@@ -1,0 +1,21 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_card" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:layoutDirection="ltr" android:background="@drawable/widget_card_off"
+    android:paddingHorizontal="8dp" android:paddingVertical="12dp" android:gravity="center">
+    <TextView android:id="@+id/widget_title" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:layout_gravity="center_horizontal" android:gravity="center" android:singleLine="true"
+        android:fontFamily="sans-serif-medium" android:includeFontPadding="false" android:importantForAccessibility="no"
+        android:textSize="8sp" android:autoSizeTextType="uniform" android:autoSizeMinTextSize="6sp"
+        android:autoSizeMaxTextSize="8sp" android:autoSizeStepGranularity="1sp"
+        android:drawableEnd="@drawable/widget_dot_off" android:drawablePadding="4dp"
+        android:text="@string/widget_title" android:textColor="@color/widget_muted" />
+    <ImageView android:id="@+id/widget_power" android:layout_width="36dp" android:layout_height="36dp"
+        android:layout_marginVertical="4dp" android:scaleType="fitCenter" android:src="@drawable/widget_power_off"
+        android:contentDescription="@null" />
+    <TextView android:id="@+id/widget_status" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:gravity="center" android:singleLine="true" android:fontFamily="sans-serif"
+        android:includeFontPadding="false" android:importantForAccessibility="no"
+        android:textSize="10sp" android:autoSizeTextType="uniform" android:autoSizeMinTextSize="7sp"
+        android:autoSizeMaxTextSize="10sp" android:autoSizeStepGranularity="1sp"
+        android:text="@string/widget_off" android:textColor="@color/widget_muted" />
+</LinearLayout>

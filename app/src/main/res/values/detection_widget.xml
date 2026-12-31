@@ -1,0 +1,10 @@
+<resources>
+    <string name="widget_title" translatable="false">Hey Tesla</string>
+    <string name="widget_off">감지 OFF</string>
+    <string name="widget_on"><b>감지 ON</b></string>
+    <string name="widget_start">Hey Tesla 감지 꺼짐, 켜기</string>
+    <string name="widget_stop">Hey Tesla 감지 켜짐, 끄기</string>
+    <color name="widget_primary">#F4F6F9</color>
+    <color name="widget_muted">#8E95A5</color>
+    <color name="widget_green">#2DD4A0</color>
+</resources>

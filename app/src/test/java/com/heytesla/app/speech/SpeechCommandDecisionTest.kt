@@ -41,11 +41,31 @@ class SpeechCommandDecisionTest {
         assertEquals(SpeechCommandDecision.COMMAND_MISSING, customDecision("헤이 테슬라 ..."))
     }
 
-    @Test fun withoutWakeOnlyTheExactCommandPasses() {
+    @Test fun naturalOpeningRequiresWholeSentenceAndConfiguredWake() {
+        val accepted = SpeechCommandDecision.FRUNK_OPEN_CANDIDATE
+        for (prefix in listOf("", "어", "아", "음", "저", "자", "야", "응", "어 음")) {
+            for (modifier in listOf("", "를", "좀", "를 좀", "한 번")) {
+                for (ending in listOf("열어줘", "열어줘요", "열어주세요", "열어주라", "열어", "열어라", "열자")) {
+                    val command = "프렁크 $modifier $ending!"
+                    assertEquals(accepted, SpeechCommandParser.decide("$prefix, $command"))
+                    assertEquals(accepted, SpeechCommandParser.decide("$prefix 헤이 테슬라 $command", SpeechTrialPhrases))
+                    assertNotEquals(accepted, SpeechCommandParser.decide("$prefix $command", SpeechTrialPhrases))
+                }
+            }
+        }
+        for (marker in listOf("아니", "취소", "말고", "열지", "닫", "잠깐", "그만", "안돼", "안되", "마",
+            "트렁크", "충전구", "열려", "열렸", "열었", "까", "니", "나요", "는데", "라고", "했", "?", "？")) {
+            assertNotEquals(accepted, SpeechCommandParser.decide("프렁크 열어줘 $marker"))
+            val wake = SpeechCommandPhrases.copy(displayWakeWord = "안녕${marker}자동차")
+            assertNotEquals(accepted, SpeechCommandParser.decide(wake.displaySentence, wake))
+        }
+    }
+
+    @Test fun withoutWakeRejectsUnrelatedOrIncompleteSpeech() {
         assertEquals(SpeechCommandDecision.FRUNK_OPEN_CANDIDATE, SpeechCommandParser.decide("프렁크열어줘"))
         assertEquals(SpeechCommandDecision.COMMAND_CANCELED, SpeechCommandParser.decide("프렁크 열지 마"))
         assertEquals(SpeechCommandDecision.COMMAND_MISSING, SpeechCommandParser.decide(""))
-        for (text in listOf("트렁크 열어줘", "프렁크 열어줘 아니", "프렁크 열어줘요", "아까 프렁크 열어줘",
+        for (text in listOf("트렁크 열어줘", "프렁크 열어줘 아니", "어어어 프렁크 열어줘", "아까 프렁크 열어줘",
             "헤이 테슬라 프렁크 열어줘", "잡음 프렁크 열어줘")) {
             assertEquals(SpeechCommandDecision.COMMAND_UNSUPPORTED, SpeechCommandParser.decide(text))
         }

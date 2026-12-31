@@ -39,6 +39,21 @@ class ProductVoiceSessionTest {
         session.recognizerClosed(KoreanSpeechCleanup(streamClean, engineClean, 1))
     }
 
+    @Test fun tenMinuteLimitSealsBeforeLocalRetryAndClosesWithoutGate() {
+        val session = prepared()
+        assertTrue(session.beginCapture())
+        assertFalse(session.reachedGeminiLimit(599_999L))
+        assertTrue(session.reachedGeminiLimit(600_000L))
+        session.captureFinished(true, true)
+        assertFalse(session.retryCapture(null))
+        assertFalse(session.canCapture)
+        closed(session)
+        val result = requireNotNull(session.complete(600_001L))
+        assertTrue(result.cleanupConfirmed)
+        assertNull(result.gate)
+        assertEquals("GEMINI_SESSION_LIMIT", result.reason)
+    }
+
     @Test fun repeatedNoiseTruncationAndExpiryNeverReuseOldPcmOrExhaustTheApproach() {
         val session = prepared()
         repeat(5) {

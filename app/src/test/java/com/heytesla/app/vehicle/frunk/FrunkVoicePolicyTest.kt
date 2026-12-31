@@ -124,7 +124,7 @@ class FrunkVoicePolicyTest {
 
     @Test fun fullGrammarRejectsNegationRecallExtraWordsAndConfirmation() {
         listOf("헤이 테슬라 프렁크 열어줘", "아까 프렁크 열어줘", "프렁크 열지 마",
-            "트렁크 열어줘", "프렁크 열어줘 아니", "프렁크 열어줘 취소", "프렁크 열어줘요",
+            "트렁크 열어줘", "프렁크 열어줘 아니", "프렁크 열어줘 취소", "프렁크 열어줘요 라고 했어",
             "확인", "네", "확인해", "확인 취소", "확인하지 마", "아까 확인", "열어줘", "").forEach { text ->
             val gate = policy()
             assertFalse(command(gate, text = text))

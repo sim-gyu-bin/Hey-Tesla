@@ -18,9 +18,8 @@ enum class SpeechCommandDecision {
 /**
  * 규칙 기반 문장 판정. Android에 의존하지 않는 순수 Kotlin이라 JVM 테스트에서 그대로 돌린다.
  *
- * 호출어가 설정된 경우에만 문장 시작에서 정확히 일치해야 한다.
- * 공백·구두점 차이는 정규화로 흡수하지만 유사 발음·문장 중간 문구·추측은 거절한다.
- * 호출어 뒤 허용 명령도 [SpeechCommandPhrases.displayCommand] 하나뿐이며 뒤에 글자가 더 붙으면 허용으로 승격하지 않는다.
+ * 짧은 추임새 다음에 설정한 호출어와 프렁크 열기 문법 전체가 있어야 한다.
+ * 의문 표시·부정·다른 대상·뒤에 붙은 말은 허용하지 않는다.
  *
  * 판정에는 인식 원문을 담지 않으므로 호출부가 결과를 그대로 영속화해도 원문은 새지 않는다.
  */
@@ -29,10 +28,17 @@ internal object SpeechCommandParser {
     const val MAX_NORMALIZED_LENGTH = 128
 
     private val CANCEL_MARKERS = listOf("취소", "열지마")
+    private val forbidden = listOf(
+        "아니", "취소", "말고", "열지", "닫", "잠깐", "그만", "안돼", "안되", "마", "트렁크",
+        "충전구", "열려", "열렸", "열었", "까", "니", "나요", "는데", "라고", "했", "?", "？",
+    )
+    private val opening = Regex("프렁크(?:를좀|를|좀|한번)?(?:열어줘요|열어줘|열어주세요|열어주라|열어라|열어|열자)")
+
+    fun containsForbidden(normalized: String) = forbidden.any(normalized::contains)
 
     /** 공백과 구두점만 제거한다. 글자·숫자는 그대로 두어 유사 발음을 합치지 않는다. */
     fun normalize(text: String): String = text.filterNot {
-        it.isWhitespace() || Character.getType(it) in PUNCTUATION_TYPES
+        it.isWhitespace() || (it != '?' && it != '？' && Character.getType(it) in PUNCTUATION_TYPES)
     }
 
     /** 한 문장 진단. 상한을 넘으면 `null`(판정 없음)이다. */
@@ -44,16 +50,19 @@ internal object SpeechCommandParser {
     /** 이미 [normalize]한 인식 후보 문자열을 판정한다. */
     fun decideNormalized(normalized: String, phrases: SpeechCommandPhraseSet): SpeechCommandDecision {
         val wakeWord = phrases.normalizedWakeWord
-        if (!normalized.startsWith(wakeWord)) return SpeechCommandDecision.WAKE_MISSING
-        if (CANCEL_MARKERS.any { normalized.indexOf(it, wakeWord.length) >= 0 }) return SpeechCommandDecision.COMMAND_CANCELED
-        if (normalized.length == wakeWord.length) return SpeechCommandDecision.COMMAND_MISSING
-        val command = phrases.normalizedCommand
-        return if (normalized.length == wakeWord.length + command.length &&
-            normalized.regionMatches(wakeWord.length, command, 0, command.length)) {
-            SpeechCommandDecision.FRUNK_OPEN_CANDIDATE
-        } else {
-            SpeechCommandDecision.COMMAND_UNSUPPORTED
+        if (normalized.length > MAX_NORMALIZED_LENGTH) return SpeechCommandDecision.COMMAND_UNSUPPORTED
+        var missing = SpeechCommandDecision.WAKE_MISSING
+        for (offset in 0..minOf(2, normalized.length)) {
+            if (offset > 0 && normalized[offset - 1] !in "어아음저자야응") break
+            if (!normalized.startsWith(wakeWord, offset)) continue
+            val start = offset + wakeWord.length
+            if (CANCEL_MARKERS.any { normalized.indexOf(it, start) >= 0 }) return SpeechCommandDecision.COMMAND_CANCELED
+            if (start == normalized.length) return SpeechCommandDecision.COMMAND_MISSING
+            if (containsForbidden(normalized)) return SpeechCommandDecision.COMMAND_UNSUPPORTED
+            if (opening.matches(normalized.substring(start))) return SpeechCommandDecision.FRUNK_OPEN_CANDIDATE
+            missing = SpeechCommandDecision.COMMAND_UNSUPPORTED
         }
+        return missing
     }
 
     private val PUNCTUATION_TYPES = setOf(
