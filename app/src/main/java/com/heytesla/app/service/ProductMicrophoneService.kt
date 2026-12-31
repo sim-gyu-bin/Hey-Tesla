@@ -64,7 +64,7 @@ class ProductMicrophoneService : Service() {
             promote()
             val voice = ProductVoiceController(this, runtime::now, ::allowedReason,
                 phrases = requireNotNull(phrases),
-                voiceKey = runtime.productVoiceKeySource(id, this),
+                geminiKey = runtime.geminiReader(id, this),
                 haptics = runtime.productHaptics, takeModels = { runtime.takeProductModels(id, this) },
                 onState = ::changed, onDiagnostic = ::diagnosed, onFinished = ::finish)
             controller = voice

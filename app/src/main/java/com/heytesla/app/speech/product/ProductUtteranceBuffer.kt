@@ -103,14 +103,11 @@ internal class ProductUtteranceBuffer(private val vad: ProductVad) {
         return status
     }
 
-    /** 실제 입력 부족(EOF 포함)은 거절한다. 앱에서는 AudioRecord 해제 확인 후에만 호출한다. */
-    fun verify(): Boolean = verify(forLive = false) {}
-
     private var backupWindow = false
     private var retainForReview = false
 
-    /** commit 뒤 연결이 끊겨도 같은 턴의 전체 PCM만 빌려준다. 기한·예외·취소 모두 소거한다. */
-    suspend fun <T> withBackupWindow(owner: ProductVad, block: suspend () -> T): T {
+    /** 2차 검증과 디코딩에만 전체 PCM을 빌려주고 거절·예외 시 즉시 소거한다. */
+    fun <T> withBackupWindow(owner: ProductVad, block: () -> T): T {
         check(owner === vad && status == Status.OBSERVED && !retainForReview)
         retainForReview = true
         try {
@@ -122,13 +119,7 @@ internal class ProductUtteranceBuffer(private val vad: ProductVad) {
         }
     }
 
-    /** 연결 대기 중에도 이 턴만 PCM을 소유한다. 반환·취소·예외 시 백업 허용 구간 밖의 PCM은 소거한다. */
-    suspend fun verifyForLive(owner: ProductVad, sendFull: suspend (tailQuiet: Boolean) -> Unit): Boolean {
-        check(owner === vad && status == Status.OBSERVED)
-        return verify(forLive = true) { sendFull(it) }
-    }
-
-    private inline fun verify(forLive: Boolean, sendFull: (Boolean) -> Unit): Boolean {
+    fun verify(): Boolean {
         when (status) {
             Status.OBSERVED -> {
                 guardReason = requireNotNull(guard).rejection(requireNotNull(pcm), vad, window)
@@ -137,12 +128,10 @@ internal class ProductUtteranceBuffer(private val vad: ProductVad) {
                 } else {
                     status = Status.REJECTED
                     try {
-                        if (forLive && guardReason != ProductVoiceGuardReason.TAIL_OBSERVATION_INCOMPLETE) {
+                        if (retainForReview && (guardReason == ProductVoiceGuardReason.INTERNAL_GAP ||
+                            guardReason == ProductVoiceGuardReason.TRAILING_RELATIVE_LEVEL)) {
                             bytes = observedBytes
-                            val quiet = requireNotNull(guard).tailQuiet(requireNotNull(pcm), vad, window)
-                            backupWindow = quiet && (guardReason == ProductVoiceGuardReason.INTERNAL_GAP ||
-                                guardReason == ProductVoiceGuardReason.TRAILING_RELATIVE_LEVEL)
-                            sendFull(quiet)
+                            backupWindow = requireNotNull(guard).tailQuiet(requireNotNull(pcm), vad, window)
                         }
                     } finally {
                         if (!retainForReview || !backupWindow) {

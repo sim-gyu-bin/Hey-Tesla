@@ -1,8 +1,6 @@
 package com.heytesla.app.vehicle.ble
 
 import com.google.protobuf.ByteString
-import com.heytesla.app.fleet.FleetCommandResult
-import com.heytesla.app.fleet.FleetVehicleSnapshot
 import com.tesla.generated.signatures.Signatures
 import com.tesla.generated.universalmessage.UniversalMessage
 import com.tesla.generated.vcsec.Vcsec
@@ -66,18 +64,18 @@ class HybridFrunkTest {
     }
 
     private fun drive(gear: String?, moving: Boolean = false) =
-        FleetVehicleSnapshot(true, gear, true, false, null, null, 1000, moving)
+        VehicleStatusSnapshot(true, gear, true, false, null, null, 1000, moving)
 
     @Test fun asleepClosedUsesOnlyFreshBodyAndDoesNotInventPark() = runBlocking {
         var writes = 0
-        val result = BleAttempt({ 5000 }, { true }).execute({ a ->
+        val result = BleAttempt({ 5000 }, { true }).execute { a ->
             a.authorize(Body(2, 0, 1000), { fail("unexpected DRIVE"); null }) { deadline ->
                 assertEquals(6000L, deadline)
                 a.beforeWrite(true)
                 writes++
             }
-        }) { error("fallback") }
-        assertTrue(result is FleetCommandResult.Acknowledged)
+        }
+        assertTrue(result is FrunkCommandResult.Acknowledged)
         assertEquals(1, writes)
         val state = requireNotNull(result.diagnostic.snapshot)
         assertEquals("asleep", state.onlineState)
@@ -102,10 +100,10 @@ class HybridFrunkTest {
             Body(0, 0, 6000) to "DRIVE_STATE_UNAVAILABLE",
             Body(3, 0, 6000) to "DRIVE_STATE_UNAVAILABLE",
         )) {
-            val result = BleAttempt({ 6000 }, { true }).execute({ a ->
+            val result = BleAttempt({ 6000 }, { true }).execute { a ->
                 a.authorize(body, { fail("unexpected DRIVE"); null }) { fail("unsafe open") }
-            }) { error("fallback") }
-            assertTrue(result is FleetCommandResult.Blocked)
+            }
+            assertTrue(result is FrunkCommandResult.Blocked)
             assertEquals(reason, result.diagnostic.reason)
         }
     }
@@ -115,37 +113,41 @@ class HybridFrunkTest {
             Triple(0, drive("D"), "GEAR_NOT_PARK"), Triple(0, drive("P", true), "GEAR_NOT_PARK"),
             Triple(0, drive("R"), "GEAR_NOT_PARK"), Triple(0, drive("N"), "GEAR_NOT_PARK"),
             Triple(0, drive(null), "DRIVE_STATE_UNAVAILABLE"),
-            Triple(0, FleetVehicleSnapshot(false, "P", false, false, null, null, 1000), "DRIVE_STATE_UNAVAILABLE"),
+            Triple(0, VehicleStatusSnapshot(false, "P", false, false, null, null, 1000), "DRIVE_STATE_UNAVAILABLE"),
             Triple(0, null, "DRIVE_STATE_UNAVAILABLE"), Triple(null, drive("P"), "VEHICLE_STATE_UNAVAILABLE"))) {
-            val result = BleAttempt({ 1000 }, { true }).execute({ a ->
+            val result = BleAttempt({ 1000 }, { true }).execute { a ->
                 a.authorize(Body(1, front, 1000), { assertEquals(0, front); state }) { fail("unsafe") }
-            }) { error("fallback") }
+            }
             assertEquals(reason, result.diagnostic.reason)
         }
         val stale = BleAttempt({ 7000 }, { true }).authorize(Body(1, 0, 7000), { drive("P") }) { error("stale") }
         assertEquals("DRIVE_STATE_UNAVAILABLE", stale.diagnostic.reason)
     }
 
-    @Test fun onlySetupFailureCanSwitchRoutes() = runBlocking {
-        var fallbacks = 0
+    @Test fun setupFailureStopsAndPostDispatchTimeoutNeverResends() = runBlocking {
         for (phase in listOf("setup", "afterWrite", "asleepAfterWrite", "off")) {
             var current = true
-            val result = BleAttempt({ 1000 }, { current }).execute({ a ->
-                if (phase == "setup") error("scan")
+            val result = BleAttempt({ 1000 }, { current }).execute { a ->
+                if (phase == "setup") {
+                    a.stage = "BLE_SCAN_FAILED"
+                    error("scan")
+                }
                 val sleep = if (phase == "asleepAfterWrite") 2 else 1
                 a.authorize(Body(sleep, 0, 1000), { drive("P") }) {
                     if (phase == "off") current = false
                     a.beforeWrite(true)
                     throw java.net.SocketTimeoutException()
                 }
-            }) { fallbacks++; FleetCommandResult.Acknowledged(3, drive("P")) }
+            }
             when (phase) {
-                "setup" -> assertTrue(result is FleetCommandResult.Acknowledged)
-                "off" -> assertTrue(result is FleetCommandResult.Blocked)
-                else -> assertTrue(result is FleetCommandResult.TimeoutUnknown)
+                "setup" -> {
+                    assertTrue(result is FrunkCommandResult.Failed)
+                    assertEquals("BLE_SCAN_FAILED", result.diagnostic.reason)
+                }
+                "off" -> assertTrue(result is FrunkCommandResult.Blocked)
+                else -> assertTrue(result is FrunkCommandResult.TimeoutUnknown)
             }
         }
-        assertEquals(1, fallbacks)
     }
 
     @Test fun encryptedPeerWaitBodyDriveOnlyWhenAwakeAndSingleAction() = runBlocking {
@@ -155,7 +157,7 @@ class HybridFrunkTest {
                     val status = session.status()
                     assertEquals(0, status.front)
                     val result = peer.attempt.authorize(status, session::drive, session::open)
-                    assertTrue(result is FleetCommandResult.Acknowledged)
+                    assertTrue(result is FrunkCommandResult.Acknowledged)
                     assertEquals(if (sleep == 1) "P" else null, result.diagnostic.snapshot?.shiftState)
                     assertEquals(1, peer.actions)
                     assertEquals(if (sleep == 1) 2 else 1, peer.hellos)

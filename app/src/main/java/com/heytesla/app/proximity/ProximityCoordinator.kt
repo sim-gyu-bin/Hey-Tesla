@@ -118,15 +118,15 @@ class ProximityCoordinator(
         return endObservation(now)
     }
 
-    fun endObservation(now: Long): ProximityAction {
+    fun endObservation(now: Long, endReason: String = "PROXIMITY_DEPARTED"): ProximityAction {
         debounceToken++
         debounceDueAtMs = null
         pendingSource = null
         val wasNear = stage == ProximityStage.NEAR
         cooldownUntilMs = now + cooldownMs
-        stage = if (wasNear) ProximityStage.COOLDOWN else ProximityStage.IDLE
-        reason = "PROXIMITY_DEPARTED"
-        return if (wasNear) ProximityAction.Leave("PROXIMITY_DEPARTED") else ProximityAction.None
+        stage = if (wasNear || endReason == "CAR_BOARDED") ProximityStage.COOLDOWN else ProximityStage.IDLE
+        reason = endReason
+        return if (wasNear) ProximityAction.Leave(endReason) else ProximityAction.None
     }
 
     fun onDebounceElapsed(token: Long, now: Long): ProximityAction {

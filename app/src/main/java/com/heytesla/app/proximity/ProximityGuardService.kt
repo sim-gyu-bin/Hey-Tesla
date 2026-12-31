@@ -14,7 +14,6 @@ import com.heytesla.app.DiagnosticApp
 import com.heytesla.app.DiagnosticState
 import com.heytesla.app.MainActivity
 import com.heytesla.app.R
-import com.heytesla.app.fleet.FleetConfigStatus
 import com.heytesla.app.vehicle.key.VehicleVinStatus
 
 internal const val STOP_GUARD_ACTION = "com.heytesla.app.STOP_PROXIMITY_GUARD"
@@ -36,7 +35,7 @@ internal fun guardRestoreAction(
 ): GuardRestoreAction = when {
     !state.serviceEnabled || state.serviceActive || startPending -> GuardRestoreAction.WAIT
     suppressedReason != null -> GuardRestoreAction.SUPPRESSED
-    state.vehicleVin.status == VehicleVinStatus.LOADING || state.fleet.configStatus == FleetConfigStatus.CHECKING ->
+    state.vehicleVin.status == VehicleVinStatus.LOADING || !state.frunk.bleKeyChecked ->
         GuardRestoreAction.WAIT
     else -> GuardRestoreAction.START
 }
@@ -51,7 +50,7 @@ class ProximityGuardService : Service() {
         // null(sticky) 재시작과 지연 도착한 명시 시작 모두 저장된 ON을 다시 확인한다.
         when (guardCommand(intent?.action, runtime.guardEnabled())) {
             GuardCommand.USER_OFF -> {
-                runtime.stopFleetService("PROXIMITY_NOTIFICATION_STOP")
+                runtime.stopProximityService("PROXIMITY_NOTIFICATION_STOP")
                 stopSelf(startId)
                 return START_NOT_STICKY
             }

@@ -1,7 +1,5 @@
 package com.heytesla.app
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Intent
 import android.os.Bundle
 import android.provider.Settings
@@ -104,20 +102,11 @@ class MainActivity : ComponentActivity() {
         vehicleServiceBlockedReason = ::vehicleServiceBlockedReason,
         setProductVoiceConsent = runtime::setProductVoiceConsent,
         setProductHaptics = runtime::setProductHaptics,
-        canEditOpenAiKey = runtime::canEditOpenAiKey,
-        updateOpenAiKey = runtime::updateOpenAiKey,
+        canEditGeminiKey = runtime::canEditGeminiKey,
+        updateGeminiKey = runtime::updateGeminiKey,
         canEditWakeWord = runtime::canEditWakeWord,
         wakeWordError = runtime::wakeWordError,
         saveWakeWord = runtime::saveWakeWord,
-        canEditFleetConfig = runtime::canEditFleetConfig,
-        saveFleetConfig = runtime::saveFleetConfig,
-        copyFleetPublicKey = ::copyFleetPublicKey,
-        changeFleetSigningKey = runtime::changeFleetSigningKey,
-        startFleetLogin = ::startFleetLogin,
-        logoutFleet = runtime::logoutFleet,
-        registerFleetPartnerDomain = runtime::registerFleetPartnerDomain,
-        openFleetVirtualKeyPair = ::openFleetVirtualKeyPair,
-        queryFleetVehicleState = runtime::runDiagnosticVehicleQuery,
         refresh = runtime::refresh,
         startMicrophone = { if (cancelSupportForStart()) runtime.manualStart(this) },
         stopSession = {
@@ -140,23 +129,6 @@ class MainActivity : ComponentActivity() {
         cancelTrial = { speechRecognitionProbe.cancel() },
         leaveDiagnostics = ::leaveDiagnostics,
     )
-
-    private fun copyFleetPublicKey(): Boolean {
-        val pem = runtime.fleetPublicKeyPem() ?: return false
-        val clipboard = getSystemService(ClipboardManager::class.java) ?: return false
-        clipboard.setPrimaryClip(ClipData.newPlainText("Tesla Fleet Public Key", pem))
-        return true
-    }
-
-    private fun startFleetLogin() {
-        val url = runtime.createFleetAuthUrl() ?: return
-        openIntent(Intent(Intent.ACTION_VIEW, url.toUri()))
-    }
-
-    private fun openFleetVirtualKeyPair() {
-        val url = runtime.fleetVirtualKeyPairUrl() ?: return
-        openIntent(Intent(Intent.ACTION_VIEW, url.toUri()))
-    }
 
     override fun onResume() {
         super.onResume()

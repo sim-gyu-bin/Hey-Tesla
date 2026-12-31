@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -46,9 +45,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.heytesla.app.DiagnosticState
 import com.heytesla.app.diagnostics.DiagnosticCommandResult
-import com.heytesla.app.fleet.FleetAuthStatus
-import com.heytesla.app.fleet.FleetConfigStatus
-import com.heytesla.app.fleet.FleetVehicleSnapshot
+import com.heytesla.app.speech.product.VoiceEngine
+import com.heytesla.app.speech.product.VoiceKeyStatus
 import com.heytesla.app.logging.FieldLogFailureCode
 import com.heytesla.app.logging.FieldLogHealth
 import com.heytesla.app.logging.FieldLogStatus
@@ -66,7 +64,7 @@ import java.util.Locale
 
 internal enum class DiagnosticJob(val title: String) {
     SPEECH("음성 인식 시험"),
-    FLEET_STATUS("Fleet 상태·근접"),
+    BLE_STATUS("BLE 원샷·근접"),
     MICROPHONE("마이크"),
     EVENTS("이벤트"),
 }
@@ -105,7 +103,7 @@ internal fun DiagnosticsScreen(
             when (job) {
                 null -> DiagnosticJobs(state, support, trial, onOpenJob)
                 DiagnosticJob.SPEECH -> SpeechDiagnostics(state, support, trial, actions, supportBlocked)
-                DiagnosticJob.FLEET_STATUS -> FleetStatusDiagnostics(state, actions)
+                DiagnosticJob.BLE_STATUS -> BleStatusDiagnostics(state)
                 DiagnosticJob.MICROPHONE -> MicrophoneDiagnostics(state, actions)
                 DiagnosticJob.EVENTS -> EventDiagnostics(state, actions)
             }
@@ -123,7 +121,7 @@ private fun DiagnosticJobs(
 ) {
     Column {
         SectionHeader("진단 작업")
-        val (fleetLabel, fleetColor) = fleetStatusBadge(state)
+        val (keyLabel, keyColor) = bleKeyBadge(state)
         FlowRow(
             Modifier.fillMaxWidth().padding(bottom = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -133,7 +131,7 @@ private fun DiagnosticJobs(
                 if (state.notificationListenerGranted) "알림 접근 허용" else "알림 접근 필요",
                 if (state.notificationListenerGranted) AppSuccessColor else AppWarningColor,
             )
-            StatusBadge("Fleet · $fleetLabel", fleetColor)
+            StatusBadge("BLE 키 · $keyLabel", keyColor)
             StatusBadge(if (state.networkValidated) "네트워크 온라인" else "네트워크 오프라인",
                 if (state.networkValidated) AppSuccessColor else AppWarningColor)
         }
@@ -142,13 +140,7 @@ private fun DiagnosticJobs(
                 if (job != DiagnosticJob.SPEECH) RelayDivider()
                 val (subtitle, subtitleColor) = when (job) {
                     DiagnosticJob.SPEECH -> speechDiagnosticSummary(support, trial)
-                    DiagnosticJob.FLEET_STATUS ->
-                        (if (state.fleet.authStatus == FleetAuthStatus.SIGNED_IN &&
-                            state.fleet.configStatus == FleetConfigStatus.READY
-                        ) "$fleetLabel · 근접 ${state.proximity.stage.name}" else if (
-                            state.fleet.configStatus == FleetConfigStatus.READY &&
-                            state.fleet.authStatus == FleetAuthStatus.SIGNED_OUT
-                        ) "$fleetLabel · 로그인 필요" else fleetLabel) to fleetColor
+                    DiagnosticJob.BLE_STATUS -> "키 $keyLabel · 근접 ${state.proximity.stage.name}" to keyColor
                     DiagnosticJob.MICROPHONE -> when {
                         productCleanupUncertain(state) -> "정리 불명 · 앱 프로세스 재시작 필요" to Coral
                         !state.microphonePermission -> "마이크 권한 필요" to AppWarningColor
@@ -163,7 +155,7 @@ private fun DiagnosticJobs(
                     subtitleColor = subtitleColor,
                     symbol = when (job) {
                         DiagnosticJob.SPEECH -> AppSymbol.ASSISTANT
-                        DiagnosticJob.FLEET_STATUS -> AppSymbol.VEHICLE
+                        DiagnosticJob.BLE_STATUS -> AppSymbol.VEHICLE
                         DiagnosticJob.MICROPHONE -> AppSymbol.PERMISSIONS
                         DiagnosticJob.EVENTS -> AppSymbol.DIAGNOSTICS
                     },
@@ -174,18 +166,10 @@ private fun DiagnosticJobs(
     }
 }
 
-private fun fleetStatusBadge(state: DiagnosticState): Pair<String, Color> = when (state.fleet.configStatus) {
-    FleetConfigStatus.CHECKING -> "설정 확인 중" to SecondaryText
-    FleetConfigStatus.SAVING -> "설정 저장 중" to CoolBlue
-    FleetConfigStatus.UNCONFIGURED -> "미설정" to AppWarningColor
-    FleetConfigStatus.UNREADABLE -> "설정 확인 필요" to Coral
-    FleetConfigStatus.READY -> when (state.fleet.authStatus) {
-        FleetAuthStatus.SIGNED_IN -> "로그인됨" to AppSuccessColor
-        FleetAuthStatus.EXPIRED_NEEDS_LOGIN -> "재로그인 필요" to AppWarningColor
-        FleetAuthStatus.UNREADABLE -> "로그인 확인 필요" to Coral
-        FleetAuthStatus.CHECKING -> "로그인 확인 중" to SecondaryText
-        FleetAuthStatus.SIGNED_OUT -> "설정됨" to CoolBlue
-    }
+private fun bleKeyBadge(state: DiagnosticState): Pair<String, Color> = when (state.frunk.bleKeyPresent) {
+    true -> "감지됨" to AppSuccessColor
+    false -> "미등록" to AppWarningColor
+    null -> "미확인" to SecondaryText
 }
 
 private fun speechDiagnosticSummary(support: SpeechProbeState, trial: SpeechTrialState): Pair<String, Color> {
@@ -209,24 +193,8 @@ private fun speechDiagnosticSummary(support: SpeechProbeState, trial: SpeechTria
     return support.status.label to color
 }
 
-internal fun diagnosticShiftLabel(snapshot: FleetVehicleSnapshot): String =
-    if (!snapshot.driveStatePresent) "미수신 (drive_state 없음 · vehicle_location 권한 확인)"
-    else snapshot.shiftState ?: "null (정차 무탑승)"
-
-internal fun diagnosticQueryMessage(reason: String): String = when (reason) {
-    "FLEET_HTTP_408" -> "조회 결과: 차량 절전 또는 응답 지연(HTTP 408) · 프렁크 명령 시 깨우기를 시도합니다."
-    "VEHICLE_ASLEEP" -> "조회 결과: 차량 절전 중 · 프렁크 명령 시 깨우기를 시도합니다."
-    "FLEET_QUERY_NOT_READY" -> "조회 실패: VIN 또는 Fleet 설정이 준비되지 않았습니다."
-    else -> "조회 실패: $reason"
-}
-
 @Composable
-private fun FleetStatusDiagnostics(state: DiagnosticState, actions: AppActions) {
-    val canQuery = !state.diagnosticQueryRunning &&
-        state.vehicleVin.status == VehicleVinStatus.READY &&
-        state.fleet.configStatus == FleetConfigStatus.READY &&
-        state.fleet.authStatus == FleetAuthStatus.SIGNED_IN
-
+private fun BleStatusDiagnostics(state: DiagnosticState) {
     val listenerConnected = state.proximity.notificationListenerConnected
     val listenerLabel = if (listenerConnected) "연결됨" else "미연결"
     val listenerColor = if (listenerConnected) AppSuccessColor else AppWarningColor
@@ -236,118 +204,43 @@ private fun FleetStatusDiagnostics(state: DiagnosticState, actions: AppActions) 
         DetailRow("알림 리스너 연결", listenerLabel, valueColor = listenerColor, showDivider = true)
         DetailRow("공식 앱 폰 키 알림", if (state.proximity.phoneKeyConnected) "연결됨 관측" else "미관측",
             valueColor = if (state.proximity.phoneKeyConnected) AppSuccessColor else SecondaryText, showDivider = true)
-        DetailRow("기존 연결 GATT 장치 수", "${state.proximity.gattConnectedCount}개 (스캔 0회)", showDivider = true)
+        DetailRow("기존 GATT 연결", "${state.proximity.gattConnectedCount}개", showDivider = true)
         DetailRow("근접 단계", state.proximity.stage.name, technical = true, showDivider = true)
-        DetailRow("BLE 원샷 키", when (state.fleet.bleKeyPresent) {
-            true -> "감지됨"
-            false -> "미등록"
+        state.proximity.reason?.let {
+            DetailRow("최근 사유", if (it == "CAR_BOARDED") "차량 오디오 연결" else it,
+                technical = true, showDivider = true)
+        }
+    }
+    AppSection("BLE 원샷", badge = bleKeyBadge(state).let { (label, color) -> "키 $label" to color }) {
+        val frunk = state.frunk
+        DetailRow("명령 단계", frunk.stage.name, technical = true)
+        DetailRow("최근 탐색 방식", frunk.lastDiscovery?.name ?: "기록 없음", technical = true, showDivider = true)
+        frunk.lastLatencyMs?.let { DetailRow("최근 요청 소요 시간", "$it ms", showDivider = true) }
+        frunk.reason?.let { DetailRow("차단·실패 사유", it, technical = true, showDivider = true) }
+    }
+    AppSection("제품 음성 인식") {
+        DetailRow("Gemini 키", when (state.geminiKeyStatus) {
+            VoiceKeyStatus.REGISTERED -> "등록됨"
+            VoiceKeyStatus.ABSENT -> "미등록"
+            VoiceKeyStatus.CHECKING -> "확인 중"
+            VoiceKeyStatus.SAVING -> "저장 중"
+            VoiceKeyStatus.UNREADABLE -> "확인 필요"
+        })
+        val voice = state.lastVoiceDiagnostic
+        DetailRow("최근 인식 엔진", when (voice?.engine) {
+            VoiceEngine.GEMINI_LIVE -> "Gemini Live"
+            VoiceEngine.ZIPFORMER -> "기기 내 Zipformer"
             null -> "미확인"
         }, showDivider = true)
-        DetailRow("최근 프렁크 경로", when (state.fleet.lastRoute) {
-            com.heytesla.app.fleet.FrunkRoute.BLE_ONESHOT -> "BLE 원샷"
-            com.heytesla.app.fleet.FrunkRoute.FLEET_FALLBACK -> "Fleet 폴백"
-            com.heytesla.app.fleet.FrunkRoute.FLEET -> "Fleet"
-            null -> "기록 없음"
-        }, showDivider = true)
-    }
-
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        AppSection("Tesla Fleet API 상태", badge = fleetStatusBadge(state)) {
-            DetailRow("VIN", state.vehicleVin.maskedVin ?: "미등록")
-            DetailRow("OAuth 설정", state.fleet.configStatus.name, technical = true)
-            DetailRow("로그인 상태", state.fleet.authStatus.name, technical = true)
-            FleetGrantedScopes(state.fleet.grantedScopes)
-            DetailRow("도메인 / 리전", "${state.fleet.domain ?: "-"} / ${state.fleet.region.name}")
-            DetailRow("앱 공개키 지문", state.fleet.signingKeyLabel(), technical = true)
-            DetailRow("네트워크 검증", if (state.networkValidated) "온라인" else "오프라인",
-                valueColor = if (state.networkValidated) AppSuccessColor else AppWarningColor)
-            state.fleet.lastLatencyMs?.let { DetailRow("최근 명령 지연", "${it}ms") }
-            state.fleet.reason?.let { DetailRow("최근 사유", it, technical = true) }
-        }
-        if (state.fleet.configStatus == FleetConfigStatus.READY) {
-            state.fleet.usage?.let { FleetUsageSummary(it) }
-        }
-    }
-
-    AppSection("차량 상태 1회 읽기 조회") {
-        Text(
-            "읽기 전용 vehicle_data 조회만 수행합니다. 차량 깨우기나 프렁크 명령을 전송하지 않습니다.",
-            style = MaterialTheme.typography.bodySmall,
-            color = SecondaryText,
-        )
-        Button(
-            onClick = actions.queryFleetVehicleState,
-            enabled = canQuery,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-        ) {
-            Text(if (state.diagnosticQueryRunning) "조회 중..." else "차량 상태 1회 조회")
-        }
-        state.diagnosticQueryError?.let { reason ->
-            val asleep = reason == "FLEET_HTTP_408" || reason == "VEHICLE_ASLEEP"
-            Text(
-                diagnosticQueryMessage(reason),
-                modifier = Modifier.fillMaxWidth().background(Elevated, RoundedCornerShape(12.dp)).padding(12.dp),
-                color = if (asleep) CoolBlue else Coral,
-                style = MaterialTheme.typography.bodySmall,
-            )
-        }
-        state.diagnosticSnapshot?.let { snap ->
-            DetailRow("온라인 상태", snap.onlineState ?: "확인 안 됨",
-                valueColor = if (snap.onlineState == "online") AppSuccessColor else SecondaryText, showDivider = true)
-            val gearColor = if (snap.driveStatePresent && (snap.shiftState == null || snap.shiftState == "P"))
-                AppSuccessColor else AppWarningColor
-            DetailRow("기어(shift_state)", diagnosticShiftLabel(snap), valueColor = gearColor, showDivider = true)
-            DetailRow("프렁크", when (snap.frontTrunkOpen) {
-                true -> "열림 보고"
-                false -> "닫힘 보고"
-                null -> "확인 안 됨"
-            }, valueColor = if (snap.frontTrunkOpen == true) AppWarningColor else PrimaryText, showDivider = true)
-            DetailRow("잠금", when (snap.locked) {
-                true -> "잠김 보고"
-                false -> "해제 보고"
-                null -> "확인 안 됨"
-            }, valueColor = if (snap.locked == true) CoolBlue else PrimaryText, showDivider = true)
-        }
+        voice?.geminiStatus?.let { DetailRow("연결 상태", it.name, technical = true, showDivider = true) }
+        voice?.guardReason?.let { DetailRow("발화 차단", it.name, technical = true, showDivider = true) }
+        voice?.decodeMs?.let { DetailRow("인식 시간", "$it ms", showDivider = true) }
     }
 }
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun FleetGrantedScopes(scopes: List<String>) {
-    if (scopes.isEmpty()) {
-        DetailRow("부여된 권한", "미확인", valueColor = SecondaryText)
-        return
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("부여된 권한", style = MaterialTheme.typography.bodyMedium, color = SecondaryText)
-        FlowRow(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            val pill = RoundedCornerShape(999.dp)
-            for (scope in scopes) {
-                val required = scope == "vehicle_device_data" || scope == "vehicle_location" || scope == "vehicle_cmds"
-                Text(
-                    scope,
-                    modifier = Modifier
-                        .background(if (required) AppSuccessColor.copy(alpha = 0.14f) else Elevated, pill)
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (required) AppSuccessColor else SecondaryText,
-                )
-            }
-        }
-        if ("vehicle_location" !in scopes) {
-            StatusBadge("vehicle_location 누락 · Tesla 재로그인 필요", Coral)
-        }
-    }
-}
-
 @Composable
 private fun DiagnosticServiceStatus(state: DiagnosticState, serviceOwned: Boolean, actions: AppActions) {
     var expanded by remember { mutableStateOf(false) }
-    AppSection("근접·Fleet 음성 서비스") {
+    AppSection("근접·음성 서비스") {
         val service = vehicleServicePresentation(state)
         StatusBadge(service.title, relayColor(homeRelayPresentation(state, service)))
         service.description?.let { Text(it, color = SecondaryText, style = MaterialTheme.typography.bodyMedium) }
@@ -363,14 +256,14 @@ private fun DiagnosticServiceStatus(state: DiagnosticState, serviceOwned: Boolea
                 modifier = Modifier.heightIn(min = 48.dp),
             ) { Text("서비스 끄기") }
         }
-        if (state.fleet.reason != null || state.productVoice.reason != null) {
+        if (state.frunk.reason != null || state.productVoice.reason != null) {
             AppDisclosure(
                 expanded = expanded,
                 expandLabel = "서비스 진단 상세 보기",
                 collapseLabel = "서비스 진단 상세 접기",
                 onToggle = { expanded = !expanded },
             ) {
-                state.fleet.reason?.let { DetailRow("Fleet 차단·종료 근거", it, technical = true) }
+                state.frunk.reason?.let { DetailRow("BLE 차단·종료 근거", it, technical = true) }
                 state.productVoice.reason?.let { DetailRow("제품 음성 차단·종료 근거", it, technical = true) }
             }
         }
@@ -762,7 +655,7 @@ private fun DiagnosticEventRow(event: String) {
     val code = if (elapsed != null) event.substringAfter(EVENT_SEPARATOR) else event
     val dotColor = when {
         eventFailureToken.containsMatchIn(code) -> Coral
-        code == "FLEET_ON" || code == "SIGNED_IN" || code.endsWith("_SIGNED_IN") -> AppSuccessColor
+        code == "PROXIMITY_ON" -> AppSuccessColor
         code == "PROXIMITY_ENTER" -> CoolBlue
         else -> when (code.substringAfterLast('_')) {
             "ACKNOWLEDGED", "ACCEPTED" -> AppSuccessColor

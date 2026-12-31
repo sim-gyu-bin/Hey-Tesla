@@ -1,7 +1,6 @@
 package com.heytesla.app.speech
 
-import com.heytesla.app.speech.product.OpenAiKeyStatus
-import com.heytesla.app.speech.product.SyntheticLiveSocket
+import com.heytesla.app.speech.product.VoiceKeyStatus
 import com.heytesla.app.speech.product.SyntheticVoiceTurn
 import com.heytesla.app.speech.product.ProductUtteranceBuffer
 import com.heytesla.app.speech.product.ProductVad
@@ -448,137 +447,68 @@ class KoreanSpeechRecognizerTest {
     }
 
     @Test fun preloadSelectsLocalBeforeCaptureUnlessBothRegisteredAndOnline() = runBlocking {
-        for (status in OpenAiKeyStatus.entries) for (online in listOf(true, false)) {
-            val eager = status != OpenAiKeyStatus.REGISTERED || !online
+        for (status in VoiceKeyStatus.entries) for (online in listOf(true, false)) {
+            val eager = status != VoiceKeyStatus.REGISTERED || !online
             val asr = NativeBoundary(exact)
             val vad = VadBoundary()
             val preload = ProductVoicePreload(SpeechCommandPhrases)
             preload.start(this) { canceled ->
                 models(asr, vad, ProductVoicePreload.deferLocal(status) {
-                    check(status == OpenAiKeyStatus.REGISTERED)
+                    check(status == VoiceKeyStatus.REGISTERED)
                     online
                 }, canceled)
             }
             val owner = requireNotNull(preload.take(true)?.owner)
             assertEquals(2, vad.loads)
             assertEquals(if (eager) 1 else 0, asr.events.count { it == "load" })
-            assertNull(owner.beforeCapture(status, { online }) { false })
-            assertEquals(if (eager) 1 else 0, asr.events.count { it == "load" })
-            // 재대기 직전 음영으로 전환해도 마이크 개방 전 한 번만 준비한다.
-            assertNull(owner.beforeCapture(status, { false }) { false })
+            // Gemini 실패 후 로컬 재진입에도 같은 모델을 사용한다.
+            repeat(2) { assertNull(owner.beforeCapture { false }) }
             assertEquals(1, asr.events.count { it == "load" })
             assertTrue(owner.close().recognizerCleanupConfirmed)
             assertEquals(listOf(2, 1), vad.releases)
         }
-        assertFalse(ProductVoicePreload.deferLocal(OpenAiKeyStatus.REGISTERED) { throw SecurityException() })
-        assertFalse(ProductVoicePreload.deferLocal(OpenAiKeyStatus.REGISTERED) { throw IllegalStateException() })
+        assertFalse(ProductVoicePreload.deferLocal(VoiceKeyStatus.REGISTERED) { throw SecurityException() })
+        assertFalse(ProductVoicePreload.deferLocal(VoiceKeyStatus.REGISTERED) { throw IllegalStateException() })
     }
 
-    @Test fun liveNeverLoadsLocalAndAllFallbacksReuseOneLeaseOwner() = runBlocking {
-        for (mode in listOf("live", "offline", "disconnect", "401", "timeout", "empty", "error")) {
+    @Test fun geminiOnlyReleasesVadAndLocalFallbackReusesOneLease() = runBlocking {
+        for (fallback in listOf(false, true)) {
             val asr = NativeBoundary(exact)
             val vad = VadBoundary()
             val owner = requireNotNull(models(asr, vad, deferLocal = true).owner)
-            repeat(2) { index ->
-                val turn = SyntheticVoiceTurn(SyntheticLiveSocket(if (mode == "empty") "" else exact, mode),
-                    models = owner)
-                turn.capture(this)
-                if (index == 0 && mode in listOf("live", "timeout", "empty", "error")) {
-                    assertTrue(asr.events.isEmpty())
-                }
-                assertTrue(turn.buffer.verify())
-                val result = turn.decode()
-                assertEquals(mode, exact, result.text)
-                assertEquals(mode != "live" && index == 1, result.modelReused)
-                assertEquals(if (mode == "live") 0 else 1, asr.events.count { it == "load" })
-                turn.buffer.clear()
+            if (fallback) repeat(2) {
+                assertNull(owner.beforeCapture { false })
+                val turn = SyntheticVoiceTurn(models = owner)
+                try {
+                    turn.feed()
+                    assertTrue(turn.buffer.verify())
+                    assertEquals(exact, turn.decode().text)
+                } finally { turn.buffer.clear() }
             }
-            val cleanup = owner.close()
-            assertTrue(cleanup.streamCleanupConfirmed && cleanup.recognizerCleanupConfirmed)
+            assertTrue(owner.close().recognizerCleanupConfirmed)
             assertEquals(listOf(2, 1), vad.releases)
-            if (mode == "live") assertTrue(asr.events.isEmpty()) else {
-                assertEquals(1, asr.events.count { it == "recognizerRelease" })
-                assertEquals(2, asr.events.count { it == "streamRelease" })
-            }
+            assertEquals(if (fallback) 1 else 0, asr.events.count { it == "load" })
+            assertEquals(if (fallback) 1 else 0, asr.events.count { it == "recognizerRelease" })
         }
     }
-
-    @Test fun earlyFailuresStartLocalBeforeAudioAndVadRunsDuringNativeLoad() = runBlocking {
-        for (mode in listOf("no-key", "corrupt", "offline", "401", "disconnect", "connect-timeout")) {
-            val asr = NativeBoundary(exact)
-            val vad = VadBoundary()
-            val entered = CompletableDeferred<Unit>()
-            val resume = CountDownLatch(1)
-            asr.onLoad = { entered.complete(Unit); check(resume.await(5, TimeUnit.SECONDS)) }
-            val owner = requireNotNull(models(asr, vad, deferLocal = true).owner)
-            val turn = SyntheticVoiceTurn(SyntheticLiveSocket(mode = mode), models = owner)
-            try {
-                assertTrue(turn.beforeStart(this) { true })
-                withTimeout(4000) { entered.await() }
-                turn.feed()
-                assertTrue(turn.buffer.verify())
-                assertEquals(listOf("models", "load"), asr.events)
-                val decoded = async(Dispatchers.IO) { turn.decode() }
-                resume.countDown()
-                val result = decoded.await()
-                assertEquals(exact, result.text)
-                assertEquals(turn.buffer.bytes, result.consumedBytes)
-                assertEquals(1, asr.events.count { it == "load" })
-                assertEquals(1, asr.events.count { it == "decode" })
-            } finally {
-                resume.countDown()
-                turn.route.close()
-                turn.buffer.clear()
-                assertTrue(owner.close().recognizerCleanupConfirmed)
-                assertEquals(1, asr.events.count { it == "recognizerRelease" })
-            }
-        }
-    }
-
-    @Test fun unavailableLocalAfterEarlyFailureSealsBeforeAnySpeech() = runBlocking {
-        for (missing in listOf(false, true)) {
-            val asr = NativeBoundary(exact, setOf("load")).apply { available = !missing }
-            val vad = VadBoundary()
-            val owner = requireNotNull(models(asr, vad, deferLocal = true).owner)
-            val turn = SyntheticVoiceTurn(SyntheticLiveSocket(mode = "disconnect"), models = owner)
-            val started = turn.beforeStart(this) {
-                val failure = withTimeout(4000) { turn.preparationFailure.await() }
-                assertEquals(if (missing) KoreanSpeechFailure.MODEL_MISSING else KoreanSpeechFailure.LOAD_FAILED, failure)
-                true
-            }
-            assertFalse(started)
-            turn.route.close()
-            assertEquals(0, turn.socket.audio.size())
-            assertFalse("stream" in asr.events)
-            assertEquals(missing, owner.close().recognizerCleanupConfirmed)
-            assertEquals(listOf(2, 1), vad.releases)
-        }
-    }
-
     @Test fun canceledParallelLoadMustReturnAndReleaseBeforeCleanupCanBeConfirmed() = runBlocking {
         for (releaseFails in listOf(false, true)) {
             val asr = NativeBoundary(exact, if (releaseFails) setOf("recognizerRelease") else emptySet())
             val vad = VadBoundary()
             val entered = CompletableDeferred<Unit>()
-            val closing = CompletableDeferred<Unit>()
             val resume = CountDownLatch(1)
             asr.onLoad = { entered.complete(Unit); check(resume.await(5, TimeUnit.SECONDS)) }
-            val owner = requireNotNull(ProductVoiceModels.prepare(asr, vad, {
-                if (entered.isCompleted) closing.complete(Unit)
-                0L
-            }, SpeechCommandPhrases, deferLocal = true) { false }.owner)
-            val turn = SyntheticVoiceTurn(SyntheticLiveSocket(mode = "disconnect"), models = owner)
+            val owner = requireNotNull(models(asr, vad, deferLocal = true).owner)
+            val canceled = java.util.concurrent.atomic.AtomicBoolean()
             try {
-                assertTrue(turn.beforeStart(this) { true })
+                val loading = async(Dispatchers.IO) { owner.beforeCapture { canceled.get() } }
                 withTimeout(4000) { entered.await() }
-                turn.stopped = true
-                turn.route.abort()
-                turn.route.close()
+                canceled.set(true)
                 val drain = async(Dispatchers.IO) { owner.close() }
-                withTimeout(4000) { closing.await() }
                 assertFalse(drain.isCompleted)
                 assertFalse("recognizerRelease" in asr.events)
                 resume.countDown()
+                loading.await()
                 val cleanup = drain.await()
                 assertSame(cleanup, owner.close())
                 assertEquals(!releaseFails, cleanup.recognizerCleanupConfirmed)
@@ -597,9 +527,8 @@ class KoreanSpeechRecognizerTest {
             val session = ProductVoiceSession()
             session.start(); session.beginPreparation(); session.preparationFinished(true, false, null)
             assertTrue(session.beginCapture())
-            // commit 후 오류는 병렬 준비가 아니라 decode 내부에서 첫 로드를 수행한다.
-            val turn = SyntheticVoiceTurn(SyntheticLiveSocket(mode = "error"), models = owner)
-            turn.capture(this)
+            val turn = SyntheticVoiceTurn(models = owner)
+            turn.feed()
             session.captureFinished(true, true)
             assertTrue(turn.buffer.verify() && session.beginRecognition())
             asr.onLoad = {

@@ -1,5 +1,9 @@
 package com.heytesla.app.proximity
 
+import android.bluetooth.BluetoothClass.Device
+import android.bluetooth.BluetoothHeadset
+import android.bluetooth.BluetoothA2dp
+import android.bluetooth.BluetoothProfile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -7,17 +11,33 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProximityCoordinatorTest {
+    @Test fun onlyConnectedCarProfilesEndAnApproach() {
+        for (action in listOf(BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED, BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)) {
+            fun matches(type: Int?, name: String?) =
+                isCarAudioConnection(action, BluetoothProfile.STATE_CONNECTED, type, name)
+            assertTrue(matches(Device.AUDIO_VIDEO_CAR_AUDIO, null))
+            assertTrue(matches(null, "my TESLA"))
+            assertFalse(matches(Device.AUDIO_VIDEO_WEARABLE_HEADSET, "Galaxy Buds"))
+            assertFalse(matches(Device.AUDIO_VIDEO_HEADPHONES, "Tesla headphones"))
+            assertFalse(matches(Device.WEARABLE_WRIST_WATCH, "Tesla watch"))
+            assertFalse(isCarAudioConnection(action, BluetoothProfile.STATE_DISCONNECTED, Device.AUDIO_VIDEO_CAR_AUDIO, null))
+        }
+        assertFalse(isCarAudioConnection("acl", BluetoothProfile.STATE_CONNECTED, Device.AUDIO_VIDEO_CAR_AUDIO, "Tesla"))
+    }
+
     @Test fun carModeOrLostObservationStopsListeningAndInvalidatesPendingEntry() {
         val coordinator = ProximityCoordinator()
         coordinator.arm()
         val signal = ProximitySignal(ProximitySignalSource.TESLA_NOTIFICATION, ProximitySignalKind.CONNECTED,
             1000, ProximityConfidence.PRIMARY)
         val first = coordinator.onSignal(signal, true) as ProximityAction.ScheduleDebounce
-        coordinator.endObservation(1200)
+        coordinator.endObservation(1200, "CAR_BOARDED")
+        assertEquals(ProximityAction.None, coordinator.onSignal(signal.copy(receivedElapsedMs = 2000), true))
         assertEquals(ProximityAction.None, coordinator.onDebounceElapsed(first.token, 2600))
         val next = coordinator.onSignal(signal.copy(receivedElapsedMs = 40000), true) as ProximityAction.ScheduleDebounce
         assertTrue(coordinator.onDebounceElapsed(next.token, 42000) is ProximityAction.Enter)
-        assertTrue(coordinator.endObservation(43000) is ProximityAction.Leave)
+        val leave = coordinator.endObservation(43000, "CAR_BOARDED") as ProximityAction.Leave
+        assertEquals("CAR_BOARDED", leave.reason)
         assertEquals(ProximityStage.COOLDOWN, coordinator.snapshot(true, 0).stage)
     }
     @Test

@@ -2,9 +2,7 @@ package com.heytesla.app.proximity
 
 import android.app.ApplicationExitInfo
 import com.heytesla.app.DiagnosticState
-import com.heytesla.app.fleet.FleetAuthStatus
-import com.heytesla.app.fleet.FleetConfigStatus
-import com.heytesla.app.fleet.FleetState
+import com.heytesla.app.vehicle.ble.FrunkState
 import com.heytesla.app.serviceActivationRequiresExplicitStart
 import com.heytesla.app.vehicle.key.VehicleVinState
 import com.heytesla.app.vehicle.key.VehicleVinStatus
@@ -16,8 +14,8 @@ import org.junit.Test
 class ProximityGuardServiceTest {
     private val initial = DiagnosticState(serviceEnabled = true)
     private val vin = VehicleVinState(VehicleVinStatus.READY)
-    private val fleet = FleetState(configStatus = FleetConfigStatus.READY, authStatus = FleetAuthStatus.SIGNED_IN)
-    private val ready = initial.copy(vehicleVin = vin, fleet = fleet)
+    private val frunk = FrunkState(bleKeyChecked = true, bleKeyPresent = true)
+    private val ready = initial.copy(vehicleVin = vin, frunk = frunk)
 
     @Test fun recentsRemovalAllowsRestoreButNewerUserProfileStopRequiresExplicitStart() {
         assertFalse(serviceActivationRequiresExplicitStart(ApplicationExitInfo.REASON_USER_REQUESTED, 201, 200))
@@ -35,7 +33,7 @@ class ProximityGuardServiceTest {
     }
 
     @Test fun neitherRestoreOrderStartsEarlyOrDuplicatesPendingOrActiveGuard() {
-        for (first in listOf(initial.copy(vehicleVin = vin), initial.copy(fleet = fleet))) {
+        for (first in listOf(initial.copy(vehicleVin = vin), initial.copy(frunk = frunk))) {
             assertEquals(GuardRestoreAction.WAIT, guardRestoreAction(initial, null, false))
             assertEquals(GuardRestoreAction.WAIT, guardRestoreAction(first, null, false))
             assertEquals(GuardRestoreAction.START, guardRestoreAction(ready, null, false))

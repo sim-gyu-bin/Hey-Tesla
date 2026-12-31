@@ -1,6 +1,5 @@
 package com.heytesla.app.ui
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,14 +11,12 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -37,12 +34,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -55,8 +47,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.heytesla.app.DiagnosticState
-import com.heytesla.app.fleet.FleetUsageMeter
-import com.heytesla.app.fleet.FleetUsageSnapshot
 import com.heytesla.app.speech.SpeechTrialState
 import com.heytesla.app.speech.product.ProductVoiceTranscriptRecord
 import com.heytesla.app.vehicle.key.VehicleVinStatus
@@ -178,81 +168,6 @@ internal fun HomeScreen(
             RelayPipeline(relay)
             RecentProductVoiceResults(state)
         }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun FleetUsageSummary(usage: FleetUsageSnapshot) {
-    val remaining = usage.remainingFraction
-    val statusColor = when {
-        usage.proactiveWakePaused -> Coral
-        remaining < 0.30f -> AppWarningColor
-        else -> null
-    }
-    val typography = MaterialTheme.typography
-    // Carbon 위 작은 글씨는 MutedText 원색보다 밝게 유지한다.
-    val metadataColor = lerp(MutedText, SecondaryText, 0.6f)
-    RelayPanel {
-        Column(
-            Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            FlowRow(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text("월 무료 한도 (추정)", style = typography.labelLarge, color = SecondaryText)
-                Row(
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(usage.remainingAmountLabel(), style = typography.titleMedium, color = statusColor ?: PrimaryText)
-                    Text(monthlyBudgetLabel(), style = typography.labelMedium, color = metadataColor)
-                }
-            }
-            FleetUsageProgress(remaining, statusColor ?: AppSuccessColor)
-            FlowRow(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(usage.usageBreakdownLabel(), style = typography.labelMedium, color = metadataColor)
-                if (usage.proactiveWakePaused) {
-                    Text("추정 잔여 한도 15% 이하", style = typography.labelMedium, color = Coral)
-                } else {
-                    Text("${usage.remainingPercentLabel()} 남음", style = typography.labelMedium, color = SecondaryText)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun FleetUsageProgress(remaining: Float, fillColor: Color) {
-    val threshold = FleetUsageMeter.safetyThresholdFraction
-    Canvas(
-        Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)).semantics {
-            // 잔여 비율은 바로 아래 텍스트에서 읽으므로 여기서는 눈금의 의미만 읽는다.
-            contentDescription = "잔여 한도 주의 기준선: ${(threshold * 100).toInt()}%"
-        },
-    ) {
-        drawRect(Elevated)
-        if (remaining > 0f) {
-            val fillWidth = (size.width * remaining).coerceAtLeast(4.dp.toPx()).coerceAtMost(size.width)
-            drawRoundRect(
-                color = fillColor,
-                size = Size(fillWidth, size.height),
-                cornerRadius = CornerRadius(minOf(fillWidth, size.height) / 2),
-            )
-        }
-        val tickWidth = 1.5.dp.toPx()
-        drawRect(
-            color = PrimaryText.copy(alpha = 0.4f),
-            topLeft = Offset(size.width * threshold - tickWidth / 2, 0f),
-            size = Size(tickWidth, size.height),
-        )
     }
 }
 
@@ -500,8 +415,8 @@ private fun vehicleServiceReasonLabel(reason: String): String = when (reason) {
     "VIN_LOAD_FAILED", "VIN_SAVE_FAILED", "VIN_STORE_FAILED", "VIN_RESTORE_FAILED" ->
         "차량 VIN 저장 상태를 설정에서 확인해 주세요."
     "PROXIMITY_ACCESS_REQUIRED" -> "설정에서 알림 접근(Tesla 폰 키 감지)을 허용해 주세요."
-    "FLEET_CONFIG_REQUIRED" -> "설정에서 Tesla Fleet API OAuth 정보를 등록해 주세요."
-    "FLEET_LOGIN_REQUIRED" -> "설정에서 Tesla 계정 로그인을 완료해 주세요."
+    "BLE_CONNECT_PERMISSION_REQUIRED" -> "설정에서 Bluetooth 연결을 허용해 주세요."
+    "BLE_KEY_NOT_PAIRED" -> "이 기기의 BLE 키를 확인해 주세요."
     "LOCAL_CLEANUP_FAILED_RESTART_REQUIRED" -> "자원 정리 실패로 앱 재시작이 필요해요."
     "LEASE_UNAVAILABLE", "SPEECH_SUPPORT_RUNNING" -> "진행 중인 진단을 먼저 종료해 주세요."
     "VISIBLE_UI_REQUIRED" -> "앱 화면에서 직접 켜 주세요."

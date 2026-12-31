@@ -1,7 +1,6 @@
 package com.heytesla.app.vehicle.ble
 
 import com.google.protobuf.CodedInputStream
-import com.heytesla.app.fleet.FleetVehicleSnapshot
 import com.tesla.generated.universalmessage.UniversalMessage.Domain
 import com.tesla.generated.vcsec.Vcsec
 
@@ -30,7 +29,7 @@ internal class TeslaBleKeySession(
         }
     }
 
-    suspend fun drive(): FleetVehicleSnapshot =
+    suspend fun drive(): VehicleStatusSnapshot =
         TeslaBleProtocol(link, credential, vin, Domain.DOMAIN_INFOTAINMENT, now).use { drive ->
             drive.handshake()
             // CarServer.Action.vehicleAction.getVehicleData.getDriveState. Bolt에는 CarServer 타입이 없다.
@@ -85,7 +84,7 @@ private fun <T : Any> extract(bytes: ByteArray, number: Int, wire: Int, read: Co
 internal fun field(bytes: ByteArray, number: Int) = extract(bytes, number, 2) { readByteArray() }
 internal fun scalar(bytes: ByteArray, number: Int) = extract(bytes, number, 0) { readInt64() }
 
-internal fun parseDrive(bytes: ByteArray, wallMs: Long, now: Long): FleetVehicleSnapshot {
+internal fun parseDrive(bytes: ByteArray, wallMs: Long, now: Long): VehicleStatusSnapshot {
     val status = requireNotNull(field(bytes, 1))
     require((scalar(status, 1) ?: 0L) == 0L)
     val drive = requireNotNull(field(requireNotNull(field(bytes, 2)), 5))
@@ -101,6 +100,6 @@ internal fun parseDrive(bytes: ByteArray, wallMs: Long, now: Long): FleetVehicle
     val gear = when (tag ushr 3) { 2 -> "P"; 3 -> "R"; 4 -> "N"; 5 -> "D"; else -> null }
     val speed = scalar(drive, 102)
     val precise = extract(drive, 106, 5) { readFloat() }
-    return FleetVehicleSnapshot(true, gear, speed != null || precise != null, null, null, null,
+    return VehicleStatusSnapshot(true, gear, speed != null || precise != null, null, null, null,
         now - age.coerceAtLeast(0), moving = (speed ?: 0L) != 0L || (precise ?: 0f) != 0f)
 }

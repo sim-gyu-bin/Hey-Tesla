@@ -1,11 +1,8 @@
 package com.heytesla.app.ui
 
 import com.heytesla.app.DiagnosticState
-import com.heytesla.app.fleet.FleetAuthStatus
-import com.heytesla.app.fleet.FleetConfigStatus
-import com.heytesla.app.fleet.FleetStage
-import com.heytesla.app.fleet.FleetState
-import com.heytesla.app.fleet.FleetVehicleSnapshot
+import com.heytesla.app.vehicle.ble.FrunkStage
+import com.heytesla.app.vehicle.ble.FrunkState
 import com.heytesla.app.proximity.ProximityStage
 import com.heytesla.app.proximity.ProximityState
 import com.heytesla.app.speech.product.ProductVoiceGuardReason
@@ -19,32 +16,11 @@ import org.junit.Test
 class VehicleServicePresentationTest {
     @Test
     fun newApproachPreservesLastBlockUntilExplicitRestart() {
-        val state = FleetState(stage = FleetStage.BLOCKED, reason = "DRIVE_STATE_UNAVAILABLE")
+        val state = FrunkState(stage = FrunkStage.BLOCKED, reason = "DRIVE_STATE_UNAVAILABLE")
         val next = state.beginApproach()
-        assertEquals(FleetStage.IDLE, next.stage)
+        assertEquals(FrunkStage.IDLE, next.stage)
         assertEquals("DRIVE_STATE_UNAVAILABLE", next.reason)
         assertEquals(null, next.beginApproach(explicitStart = true).reason)
-    }
-
-    @Test
-    fun gearLabelDistinguishesMissingDriveStateFromParkedNull() {
-        fun label(present: Boolean, gear: String?) =
-            diagnosticShiftLabel(FleetVehicleSnapshot(present, gear, false, false, true, "online", 0L))
-        assertEquals("미수신 (drive_state 없음 · vehicle_location 권한 확인)", label(false, null))
-        assertEquals("null (정차 무탑승)", label(true, null))
-        assertEquals("P", label(true, "P"))
-    }
-
-    @Test
-    fun sleepIsNotReportedAsAnAttemptedWakeOrAQueryFailure() {
-        val timeout = diagnosticQueryMessage("FLEET_HTTP_408")
-        assertTrue(timeout.contains("408"))
-        for (text in listOf(timeout, diagnosticQueryMessage("VEHICLE_ASLEEP"))) {
-            assertTrue(text.contains("절전"))
-            assertTrue(text.contains("프렁크 명령 시"))
-            assertFalse(text.contains("조회 실패"))
-        }
-        assertEquals("조회 실패: FLEET_HTTP_401", diagnosticQueryMessage("FLEET_HTTP_401"))
     }
 
     @Test
@@ -65,7 +41,8 @@ class VehicleServicePresentationTest {
         assistant = true,
         microphonePermission = true,
         proximity = ProximityState(stage = ProximityStage.NEAR, notificationListenerConnected = true, phoneKeyConnected = true),
-        fleet = FleetState(configStatus = FleetConfigStatus.READY, authStatus = FleetAuthStatus.SIGNED_IN),
+        bluetoothPermission = true,
+        frunk = FrunkState(bleKeyPresent = true),
         productVoice = ProductVoiceState(stage = ProductVoiceStage.LISTENING),
     )
 
@@ -111,17 +88,19 @@ class VehicleServicePresentationTest {
     }
 
     @Test
-    fun offCleanupAndMissingFleetAuthSuppressListening() {
+    fun requiresBluetoothAndDeviceKey() {
+        assertEquals(VehicleServiceStatus.LISTENING, vehicleServicePresentation(listening()).kind)
+        assertEquals(VehicleServiceStatus.BLOCKED, vehicleServicePresentation(listening().copy(bluetoothPermission = false)).kind)
         assertEquals(VehicleServiceStatus.OFF, vehicleServicePresentation(listening().copy(serviceEnabled = false)).kind)
         assertEquals(VehicleServiceStatus.STOPPED, vehicleServicePresentation(listening().copy(serviceActive = false)).kind)
         assertEquals(
             VehicleServiceStatus.BLOCKED,
-            vehicleServicePresentation(listening().copy(fleet = FleetState(configStatus = FleetConfigStatus.UNCONFIGURED))).kind,
+            vehicleServicePresentation(listening().copy(frunk = FrunkState())).kind,
         )
         assertEquals(
             VehicleServiceStatus.BLOCKED,
             vehicleServicePresentation(
-                listening().copy(fleet = FleetState(configStatus = FleetConfigStatus.READY, authStatus = FleetAuthStatus.SIGNED_OUT)),
+                listening().copy(frunk = FrunkState(bleKeyPresent = false)),
             ).kind,
         )
         assertEquals(
@@ -139,26 +118,22 @@ class VehicleServicePresentationTest {
     }
 
     @Test
-    fun fleetExecutionStagesAndTimeoutAreHonest() {
+    fun frunkExecutionStagesAndTimeoutAreHonest() {
         val base = listening()
         assertEquals(
             VehicleServiceStatus.CHECKING_VEHICLE,
-            vehicleServicePresentation(base.copy(fleet = base.fleet.copy(stage = FleetStage.CHECKING_VEHICLE))).kind,
-        )
-        assertEquals(
-            VehicleServiceStatus.WAKING_VEHICLE,
-            vehicleServicePresentation(base.copy(fleet = base.fleet.copy(stage = FleetStage.WAKING_VEHICLE))).kind,
+            vehicleServicePresentation(base.copy(frunk = base.frunk.copy(stage = FrunkStage.CHECKING_VEHICLE))).kind,
         )
         val sending = vehicleServicePresentation(
-            base.copy(fleet = base.fleet.copy(stage = FleetStage.SENDING_COMMAND, frunkCommandSent = true)),
+            base.copy(frunk = base.frunk.copy(stage = FrunkStage.SENDING_COMMAND, frunkCommandSent = true)),
         )
         assertEquals(VehicleServiceStatus.EXECUTING, sending.kind)
         assertEquals(ProductFrunkResult.SENT, sending.frunkResult)
 
         val ack = vehicleServicePresentation(
             base.copy(
-                fleet = base.fleet.copy(
-                    stage = FleetStage.ACKNOWLEDGED,
+                frunk = base.frunk.copy(
+                    stage = FrunkStage.ACKNOWLEDGED,
                     frunkCommandSent = true,
                     frunkCommandAcknowledged = true,
                     lastLatencyMs = 640L,
@@ -169,9 +144,9 @@ class VehicleServicePresentationTest {
         assertTrue(ack.frunkDescription.orEmpty().contains("640ms"))
 
         val timeout = vehicleServicePresentation(
-            base.copy(fleet = base.fleet.copy(stage = FleetStage.TIMEOUT_UNKNOWN, frunkCommandSent = true)),
+            base.copy(frunk = base.frunk.copy(stage = FrunkStage.TIMEOUT_UNKNOWN, frunkCommandSent = true)),
         )
-        assertEquals(VehicleServiceStatus.FLEET_FAILED, timeout.kind)
+        assertEquals(VehicleServiceStatus.BLE_FAILED, timeout.kind)
         assertEquals(ProductFrunkResult.TIMEOUT_UNKNOWN, timeout.frunkResult)
         assertTrue(timeout.error)
     }

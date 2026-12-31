@@ -71,7 +71,7 @@ internal fun relayColor(model: HomeRelayPresentation): Color = when (model.signa
     RelaySignal.WARNING -> AppWarningColor
     RelaySignal.ERROR -> Coral
     RelaySignal.LISTENING, RelaySignal.FRUNK_ACK -> AppSuccessColor
-    RelaySignal.BRIDGE -> if (model.fleet == RelayNode.OBSERVED) AppSuccessColor else CoolBlue
+    RelaySignal.BRIDGE -> if (model.ble == RelayNode.OBSERVED) AppSuccessColor else CoolBlue
     RelaySignal.OFF -> MutedText
     else -> CoolBlue
 }
@@ -82,7 +82,7 @@ internal fun RelayPipeline(model: HomeRelayPresentation) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             RelayStep("근접", model.proximity, Modifier.weight(1f))
-            RelayStep("Fleet", model.fleet, Modifier.weight(1f))
+            RelayStep("BLE", model.ble, Modifier.weight(1f))
             RelayStep("음성", model.voice, Modifier.weight(1f))
             RelayStep("프렁크", model.frunk, Modifier.weight(1f), model.frunkResult)
         }

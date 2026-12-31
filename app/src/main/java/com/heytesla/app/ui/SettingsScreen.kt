@@ -34,8 +34,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.heytesla.app.BuildConfig
 import com.heytesla.app.DiagnosticState
-import com.heytesla.app.fleet.FleetAuthStatus
-import com.heytesla.app.fleet.FleetConfigStatus
 import com.heytesla.app.vehicle.key.VehicleVinStatus
 
 private enum class SettingsDetail { VEHICLE, PERMISSIONS, VOICE, APP }
@@ -86,17 +84,12 @@ internal fun SettingsScreen(
             }
         }
         val version = "${BuildConfig.VERSION_NAME} (빌드 ${BuildConfig.VERSION_CODE})"
-        val vehicleSummary = when {
-            state.vehicleVin.status != VehicleVinStatus.READY -> "VIN 등록 필요"
-            state.fleet.configStatus != FleetConfigStatus.READY -> "Fleet API 설정 필요"
-            state.fleet.authStatus != FleetAuthStatus.SIGNED_IN -> "Tesla 로그인 필요"
-            else -> "VIN · Fleet API 준비됨"
-        }
+        val vehicleSummary = if (state.vehicleVin.status == VehicleVinStatus.READY) "VIN 등록됨" else "VIN 등록 필요"
         Column {
             SectionHeader("준비 설정")
             RelayPanel {
                 AppRow(
-                    "차량 · Fleet API",
+                    "차량",
                     vehicleSummary,
                     AppSymbol.VEHICLE,
                     expanded = expanded == SettingsDetail.VEHICLE,
@@ -105,8 +98,6 @@ internal fun SettingsScreen(
                 if (expanded == SettingsDetail.VEHICLE) {
                     RelayDivider(start = 14)
                     SettingsDetailContent { VehicleVinSection(state.vehicleVin, actions) }
-                    RelayDivider(start = 14)
-                    FleetSettingsSection(state, actions)
                 }
                 RelayDivider()
                 AppRow(
@@ -137,7 +128,7 @@ internal fun SettingsScreen(
                     RelayDivider(start = 14)
                     WakeWordSection(state, actions)
                     RelayDivider(start = 14)
-                    OpenAiKeySection(state, actions)
+                    GeminiKeySection(state, actions)
                     RelayDivider(start = 14)
                     SettingsDetailContent {
                         val enabled = state.productHapticsEnabled
@@ -165,12 +156,6 @@ internal fun SettingsScreen(
                     }
                 }
             }
-            if (state.fleet.configStatus == FleetConfigStatus.READY) {
-                state.fleet.usage?.let { usage ->
-                    SectionHeader("Fleet API 사용량")
-                    FleetUsageSummary(usage)
-                }
-            }
             SectionHeader("앱·진단")
             RelayPanel {
                 AppRow(
@@ -189,7 +174,7 @@ internal fun SettingsScreen(
                     )
                 }
                 RelayDivider()
-                AppRow("개발자 진단", "음성·Fleet 상태·마이크·이벤트", AppSymbol.DIAGNOSTICS, onClick = onOpenDiagnostics)
+                AppRow("개발자 진단", "BLE·근접·음성·이벤트", AppSymbol.DIAGNOSTICS, onClick = onOpenDiagnostics)
             }
         }
     }
@@ -225,7 +210,7 @@ private fun PermissionDetail(state: DiagnosticState, actions: AppActions) {
         actions = actions,
     )
     PermissionRow(
-        title = "Bluetooth 검색·연결 (선택)",
+        title = "Bluetooth 연결 필수 · 검색 선택",
         granted = state.bluetoothPermission && state.bluetoothScanPermission,
         requestPermission = Manifest.permission.BLUETOOTH_CONNECT,
         actions = actions,
@@ -328,11 +313,10 @@ private fun ProductVoiceConsentSection(state: DiagnosticState, onSetConsent: (Bo
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("공식 Tesla 앱의 폰 키 연결이 감지되면 마이크 음성 대기를 시작합니다. 잠금·주머니 안에서도 대기할 수 있습니다.")
-                    Text("통화가 끝나면 다시 듣습니다. 폰 키 연결이 유지되면 탑승 후에도 대기할 수 있습니다.")
-                    Text("명령 확인 후에만 Bluetooth로 차량을 찾습니다. 연결 준비 실패 시 Fleet API로 전환하며 차량을 깨울 수 있습니다.")
-                    Text("주차(P)를 확인한 뒤에만 개방을 요청합니다. 실제 열림은 직접 확인하세요.")
+                    Text("통화가 끝나면 다시 듣습니다. 차량 오디오 연결 또는 폰 키 이탈을 감지하면 종료합니다.")
+                    Text("명령 확인 후 Bluetooth로만 요청합니다. 깨어 있는 차량은 주차(P)를 확인하고 절전 중에는 기어 조회 없이 요청합니다. 실제 열림은 직접 확인하세요.")
                     Text("타인의 말이나 재생음도 인식할 수 있습니다. 음성은 화자 인증이 아닙니다.")
-                    Text("OpenAI API 키를 등록하면 온라인에서 짧은 발화를 OpenAI(gpt-live-transcribe)로 전송합니다. 음영 지역에서는 기기 로컬 모델로 전환됩니다.")
+                    Text("Gemini 등록 시 주변 대화도 최대 10분간 Google에 연속 전송합니다. 미등록·오프라인·연결 실패 시 기기에서 인식합니다.")
                     Text("개발 확인용 인식 텍스트는 앱 내부 백업 제외 영역에 자동 보관하고 홈에 최근 결과를 표시합니다. 서비스 OFF 또는 동의 철회는 언제든 가능합니다.")
                 }
             },

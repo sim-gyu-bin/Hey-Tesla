@@ -19,8 +19,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal class ProductVoiceKeySource(val status: OpenAiKeyStatus, val read: () -> OpenAiKey?)
-
 internal suspend fun awaitAudioReady(
     previous: String?, allowed: () -> Boolean, mode: () -> Int?,
     wait: suspend (Long) -> Unit = { delay(it) },
@@ -42,7 +40,7 @@ internal class ProductVoiceController(
     private val now: () -> Long,
     private val allowed: () -> String?,
     private val phrases: SpeechCommandPhraseSet,
-    private val voiceKey: ProductVoiceKeySource,
+    private val geminiKey: (() -> GeminiKey?)?,
     private val haptics: ProductVoiceHaptics,
     private val takeModels: suspend () -> ProductVoiceModels.Preparation?,
     private val onState: (ProductVoiceState) -> Unit,
@@ -57,12 +55,13 @@ internal class ProductVoiceController(
     private var finished = false
     private var state = ProductVoiceState()
     private var terminalStage = ProductVoiceStage.STOPPED
-    private var activeTurn: ProductTranscription? = null
+    private var activeGemini: GeminiLiveStream? = null
+    private val leaseStart = now()
     private var turnStop: AtomicReference<String?>? = null
 
     private fun interrupt(reason: String) {
         turnStop?.compareAndSet(null, reason)
-        activeTurn?.abort()
+        activeGemini?.close()
     }
 
     fun start() {
@@ -139,13 +138,90 @@ internal class ProductVoiceController(
             val prepared = requireNotNull(owner)
             var retry = false
             var pause: String? = null
+            var gemini = geminiKey
             while (session.stopReason.get() == null) {
                 publish(ProductVoiceState(ProductVoiceStage.PREPARING, pause))
                 if (!awaitAudioReady(pause, { checkAllowed() == null }, { audioManager?.mode })) break
                 publish(ProductVoiceState(ProductVoiceStage.PREPARING))
                 val started = now()
+                val readGemini = gemini
+                if (readGemini != null) {
+                    val stream = GeminiLiveStream(phrases, now)
+                    val interruption = AtomicReference<String?>()
+                    turnStop = interruption
+                    activeGemini = stream
+                    try {
+                        val connected = withContext(Dispatchers.IO) {
+                            stream.connect(readGemini) { ProductTranscription.online(app) }
+                        }
+                        val setupMs = elapsed(started)
+                        if (checkAllowed() != null) break
+                        pause = interruption.get()
+                        if (pause != null) continue
+                        if (!connected || stream.failure != null) {
+                            diagnostic(ProductVoiceDiagnostic("FAILURE", loadMs = setupMs,
+                                engine = VoiceEngine.GEMINI_LIVE, geminiStatus = stream.failure))
+                            gemini = null
+                            continue
+                        }
+                        diagnostic(ProductVoiceDiagnostic("PREPARED", loadMs = setupMs,
+                            engine = VoiceEngine.GEMINI_LIVE, geminiStatus = GeminiStatus.GEMINI_READY))
+                        if (checkAllowed() != null || !session.beginCapture()) break
+                        val captureStarted = now()
+                        var networkCheck = captureStarted
+                        val captured = ProductMicCapture.record(app, audioManager, now, interruption,
+                            beforeStart = {
+                                withContext(Dispatchers.Main.immediate) {
+                                    val ready = haptics.beforeRecording(retry, allowed = {
+                                        checkAllowed() == null && interruption.get() == null && stream.failure == null
+                                    })
+                                    retry = true
+                                    ready
+                                }
+                            },
+                            onListening = {
+                                withContext(Dispatchers.Main.immediate) {
+                                    if (checkAllowed() == null && interruption.get() == null)
+                                        publish(ProductVoiceState(ProductVoiceStage.LISTENING))
+                                }
+                            }) { chunk, count, at ->
+                            if (at - networkCheck >= 500L) {
+                                networkCheck = at
+                                stream.networkReady { ProductTranscription.online(app) }
+                            }
+                            at - leaseStart !in 0 until GeminiLiveStream.MAX_SESSION_MS || stream.consume(chunk, count, at)
+                        }
+                        stream.close()
+                        session.captureFinished(captured.microphoneReleased, captured.cleanupConfirmed)
+                        if (checkAllowed() != null) break
+                        pause = captured.failure ?: interruption.get()
+                        if (session.retryInterrupted(pause, null)) continue
+                        if (pause != null) {
+                            session.stop(requireNotNull(pause))
+                            break
+                        }
+                        val first = stream.commandStartedAt
+                        if (first == null || stream.failure != null) {
+                            diagnostic(ProductVoiceDiagnostic("FAILURE", captureMs = elapsed(captureStarted),
+                                engine = VoiceEngine.GEMINI_LIVE, geminiStatus = stream.failure))
+                            if (!session.retryCapture(checkAllowed())) break
+                            gemini = null
+                            continue
+                        }
+                        val command = requireNotNull(stream.confirmedText)
+                        if (session.acceptStream(command, first, now()) == ProductVoiceSession.Decision.ACCEPTED) {
+                            acceptedDiagnostic = ProductVoiceDiagnostic("ACCEPTED", captureMs = elapsed(captureStarted),
+                                engine = VoiceEngine.GEMINI_LIVE, geminiStatus = GeminiStatus.GEMINI_READY)
+                        }
+                        break
+                    } finally {
+                        stream.close()
+                        activeGemini = null
+                        turnStop = null
+                    }
+                }
                 val localFailure = withContext(Dispatchers.Default) {
-                    prepared.beforeCapture(voiceKey.status, { ProductTranscription.online(app) }) {
+                    prepared.beforeCapture {
                         session.stopReason.get() != null
                     }
                 }
@@ -166,16 +242,9 @@ internal class ProductVoiceController(
                 val utterance = ProductUtteranceBuffer(prepared)
                 val interruption = AtomicReference<String?>()
                 turnStop = interruption
-                val turn = ProductTranscription(phrases, voiceKey.read,
-                    { ProductTranscription.online(app) }, now,
-                    { session.stopReason.get() != null || interruption.get() != null },
-                    onEarlyFailure = {
-                        prepared.warmLocal(scope, { session.stopReason.get() != null }) { failure ->
-                            // IO에서는 녹음 루프와 진동 대기가 공유하는 봉인만 건다. gate·정리는 Main에서 처리한다.
-                            session.stopReason.compareAndSet(null, session.failureReason(failure))
-                        }
-                    })
-                activeTurn = turn
+                val turn = ProductTranscription(now) {
+                    session.stopReason.get() != null || interruption.get() != null
+                }
                 val captureStarted = now()
                 var captureMs: Long? = null
                 var peakRms: Int? = null
@@ -185,14 +254,11 @@ internal class ProductVoiceController(
                 var rejectedGuard: ProductVoiceGuardReason? = null
                 try {
                     val captured = ProductMicCapture.capture(app, audioManager, utterance, now, interruption,
-                        onAudio = turn::append,
                         beforeStart = {
                             withContext(Dispatchers.Main.immediate) {
-                                checkAllowed() == null && turn.beforeStart(scope) {
-                                    haptics.beforeRecording(retry, allowed = {
-                                        checkAllowed() == null && interruption.get() == null
-                                    })
-                                }
+                                checkAllowed() == null && haptics.beforeRecording(retry, allowed = {
+                                    checkAllowed() == null && interruption.get() == null
+                                })
                             }
                         }) {
                         withContext(Dispatchers.Main.immediate) {
@@ -210,7 +276,6 @@ internal class ProductVoiceController(
                     truncated = utterance.status == ProductUtteranceBuffer.Status.TRUNCATED &&
                         captured.failure == ProductVoiceSession.TRUNCATED
                     if (truncated) {
-                        turn.discard()
                         val blocked = checkAllowed()
                         if (session.retryTruncated(utterance.status, captured.failure, blocked)) {
                             // finally의 잘림 진단이 이전 LISTENING에 붙어 조기 재발화 안내가 되지 않게 한다.
@@ -246,14 +311,9 @@ internal class ProductVoiceController(
                     if (checkAllowed() != null) break
                     recognitionStartedAt = startedAt
                     val review = withContext(Dispatchers.Default) { turn.review(utterance, prepared, prepared::decode) }
-                    if (review == ProductTranscription.Review.Canceled) {
-                        session.stop("FRUNK_VOICE_CANCELED")
-                        break
-                    }
                     if (review == ProductTranscription.Review.Rejected) {
                         recognitionStartedAt = null
                         rejectedGuard = utterance.guardReason
-                        turn.close()
                         if (now() - startedAt >= FrunkVoicePolicy.COMMAND_MS) interrupt(ProductVoiceSession.EXPIRED)
                         val blocked = checkAllowed()
                         if (session.retryGuardRejected(utterance.status, rejectedGuard, blocked)) {
@@ -271,7 +331,7 @@ internal class ProductVoiceController(
                         ProductTranscription.Review.Verified -> withContext(Dispatchers.Default) {
                             turn.decode(utterance, prepared, prepared::decode)
                         }
-                        ProductTranscription.Review.Rejected, ProductTranscription.Review.Canceled ->
+                        ProductTranscription.Review.Rejected ->
                             error("Rejected audio cannot be decoded")
                     }
                     result = decoded
@@ -295,8 +355,6 @@ internal class ProductVoiceController(
                     session.stop("PRODUCT_VOICE_FAILED")
                     throw failure
                 } finally {
-                    withContext(NonCancellable) { turn.close() }
-                    activeTurn = null
                     turnStop = null
                     val discarded = interruption.get()?.takeIf {
                         ProductVoiceSession.isAudioPause(it) || it == ProductVoiceSession.EXPIRED
@@ -326,9 +384,8 @@ internal class ProductVoiceController(
                         streamCleanupConfirmed = session.streamCleanupConfirmed,
                         recognizerCleanupConfirmed = session.recognizerCleanupConfirmed,
                         peakRms = peakRms,
-                        guardReason = rejectedGuard, engine = turn.engine, fallback = turn.fallback,
-                        fullLiveGuard = utterance.guardReason.takeIf { turn.engine == VoiceEngine.OPENAI_LIVE },
-                        fullLocalGuard = utterance.guardReason.takeIf { turn.engine == VoiceEngine.ZIPFORMER })
+                        guardReason = rejectedGuard, engine = decoded?.let { VoiceEngine.ZIPFORMER },
+                        fullLocalGuard = utterance.guardReason.takeIf { decoded != null })
                     utterance.clear()
                     if (decision == ProductVoiceSession.Decision.ACCEPTED) {
                         acceptedDiagnostic = observation
@@ -440,7 +497,9 @@ internal class ProductVoiceController(
 
     private fun checkAllowed(): String? {
         val reason = session.stopReason.get() ?: try {
-            allowed() ?: ProductMicCapture.safetyReason(app, audioManager)
+            if (geminiKey != null && now() - leaseStart !in 0 until GeminiLiveStream.MAX_SESSION_MS)
+                "GEMINI_SESSION_LIMIT"
+            else allowed() ?: ProductMicCapture.safetyReason(app, audioManager)
         } catch (_: Exception) {
             "PRODUCT_VOICE_READINESS_UNKNOWN"
         }

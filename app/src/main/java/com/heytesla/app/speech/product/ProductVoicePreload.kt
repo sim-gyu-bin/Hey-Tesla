@@ -12,8 +12,8 @@ import kotlinx.coroutines.withContext
 /** 연결 요청마다 하나. Main에서만 소유권을 옮기고 JNI에는 중단 신호만 전달한다. */
 internal class ProductVoicePreload(val phrases: SpeechCommandPhraseSet?) {
     companion object {
-        fun deferLocal(status: OpenAiKeyStatus, online: () -> Boolean): Boolean {
-            if (status != OpenAiKeyStatus.REGISTERED) return false
+        fun deferLocal(status: VoiceKeyStatus, online: () -> Boolean): Boolean {
+            if (status != VoiceKeyStatus.REGISTERED) return false
             // ConnectivityManager의 권한·Binder 오류는 네트워크 불명이지 JNI 소유권 불명이 아니다.
             return try { online() } catch (_: RuntimeException) { false }
         }

@@ -5,10 +5,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.heytesla.app.DiagnosticRuntime
 import com.heytesla.app.ServiceActivationPreference
-import com.heytesla.app.fleet.FleetAuthStatus
-import com.heytesla.app.fleet.FleetConfigStatus
-import com.heytesla.app.fleet.FleetStage
-import com.heytesla.app.fleet.FleetState
+import com.heytesla.app.vehicle.ble.FrunkStage
+import com.heytesla.app.vehicle.ble.FrunkState
 import com.heytesla.app.proximity.ProximityStage
 import com.heytesla.app.proximity.ProximityState
 import com.heytesla.app.speech.product.ProductVoiceStage
@@ -49,7 +47,7 @@ class VehicleServiceUiDeviceTest {
     }
 
     @Test
-    fun relayAtLargeFontDistinguishesVoiceAndFleetAckWithoutRunningService() {
+    fun relayAtLargeFontDistinguishesVoiceAndBleAckWithoutRunningService() {
         val host = VehicleVinUiTestHost(isolatedVinStore = true, fontScale = 1.6f)
         host.launch()
         try {
@@ -64,10 +62,9 @@ class VehicleServiceUiDeviceTest {
                     microphonePermission = true,
                     productVoiceConsent = true,
                     proximity = ProximityState(stage = ProximityStage.NEAR, notificationListenerConnected = true),
-                    fleet = FleetState(
-                        configStatus = FleetConfigStatus.READY,
-                        authStatus = FleetAuthStatus.SIGNED_IN,
-                        stage = FleetStage.ACKNOWLEDGED,
+                    frunk = FrunkState(
+                        bleKeyPresent = true,
+                        stage = FrunkStage.ACKNOWLEDGED,
                         frunkCommandSent = true,
                         frunkCommandAcknowledged = true,
                     ),

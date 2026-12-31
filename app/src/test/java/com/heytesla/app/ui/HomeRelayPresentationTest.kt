@@ -1,10 +1,8 @@
 package com.heytesla.app.ui
 
 import com.heytesla.app.DiagnosticState
-import com.heytesla.app.fleet.FleetAuthStatus
-import com.heytesla.app.fleet.FleetConfigStatus
-import com.heytesla.app.fleet.FleetStage
-import com.heytesla.app.fleet.FleetState
+import com.heytesla.app.vehicle.ble.FrunkStage
+import com.heytesla.app.vehicle.ble.FrunkState
 import com.heytesla.app.proximity.ProximityStage
 import com.heytesla.app.proximity.ProximityState
 import com.heytesla.app.speech.product.ProductVoiceStage
@@ -22,7 +20,8 @@ class HomeRelayPresentationTest {
         assistant = true,
         microphonePermission = true,
         proximity = ProximityState(stage = ProximityStage.IDLE, notificationListenerConnected = true),
-        fleet = FleetState(configStatus = FleetConfigStatus.READY, authStatus = FleetAuthStatus.SIGNED_IN),
+        bluetoothPermission = true,
+        frunk = FrunkState(bleKeyPresent = true),
     )
 
     @Test
@@ -30,7 +29,7 @@ class HomeRelayPresentationTest {
         val waiting = homeRelayPresentation(ready)
         assertEquals(RelaySignal.RADAR, waiting.signal)
         assertEquals(RelayNode.ACTIVE, waiting.proximity)
-        assertEquals(RelayNode.OBSERVED, waiting.fleet)
+        assertEquals(RelayNode.OBSERVED, waiting.ble)
         assertEquals(RelayNode.IDLE, waiting.voice)
 
         val near = homeRelayPresentation(ready.copy(proximity = ready.proximity.copy(stage = ProximityStage.NEAR)))
@@ -39,7 +38,7 @@ class HomeRelayPresentationTest {
     }
 
     @Test
-    fun voiceStagesAndFleetAckMapHonesty() {
+    fun voiceStagesAndBleAckMapHonesty() {
         val near = ready.copy(proximity = ready.proximity.copy(stage = ProximityStage.NEAR))
         assertEquals(
             RelaySignal.LISTENING,
@@ -51,8 +50,8 @@ class HomeRelayPresentationTest {
         )
         val ack = homeRelayPresentation(
             near.copy(
-                fleet = near.fleet.copy(
-                    stage = FleetStage.ACKNOWLEDGED,
+                frunk = near.frunk.copy(
+                    stage = FrunkStage.ACKNOWLEDGED,
                     frunkCommandSent = true,
                     frunkCommandAcknowledged = true,
                 ),
@@ -66,8 +65,8 @@ class HomeRelayPresentationTest {
     @Test
     fun offAndCleanupFailureSuppressRetainedHighlights() {
         val ackState = ready.copy(
-            fleet = ready.fleet.copy(
-                stage = FleetStage.ACKNOWLEDGED,
+            frunk = ready.frunk.copy(
+                stage = FrunkStage.ACKNOWLEDGED,
                 frunkCommandSent = true,
                 frunkCommandAcknowledged = true,
             ),

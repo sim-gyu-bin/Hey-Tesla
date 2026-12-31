@@ -2,27 +2,29 @@
 
 **공식 폰 키 신호로 음성을 기다리고, “프렁크 열어줘”를 확인한 뒤에만 차량에 연결하는 Android 앱입니다.**
 
-대기 중에는 차량 검색·GATT 연결·Fleet 조회를 하지 않습니다. 명령 확인 후 기존 BLE 키로 한 번 연결하며, 전송 전 연결 준비에 실패한 경우에만 Fleet API로 전환합니다. [기기 검증 상태](wiki/Device-Validation.md#현재-소스설치검증-상태)
+대기 중에는 차량 검색·GATT 연결·Fleet 조회를 하지 않습니다. 명령 확인 후 기존 BLE 키로 한 번만 요청합니다. 실패해도 Fleet으로 전환하거나 차량을 깨우지 않습니다. [기기 검증 상태](wiki/Device-Validation.md#현재-소스설치검증-상태)
 
 ```mermaid
 flowchart TD
     A["차량 접근 · 공식 Tesla 앱 폰 키 연결"] --> B["스캔 없는 근접 감지 (알림 리스너 + ACL LE 보조)"]
     B --> C["1.5초 디바운스 · 차량 호출 없음"]
     C --> D["VoiceInteractionService → 마이크 FGS · 음성 대기"]
-    D --> E["OpenAI gpt-live-transcribe (음영 시 로컬 Zipformer)"]
+    D --> E["Gemini 연속 전사 · 키 미등록이나 연결 실패 시 기기 인식"]
     E --> F["정확 명령 '프렁크 열어줘' 인정 · 오디오 실제 해제"]
-    F --> G["단발 BLE · 연결 준비 실패 시 Fleet"]
-    G --> H["닫힘 및 주차(P) 확인 후 개방 요청 · 결과 불명 시 재전송 금지"]
+    F --> G["단발 BLE · 인증된 닫힘 확인"]
+    G --> H["절전이면 바로 요청 · 깨어 있으면 주차(P) 확인 · 재전송 금지"]
 ```
 
 ## 핵심 구성
 
 | 영역 | 구현 |
 | --- | --- |
-| 근접 감지 (`proximity/`) | `TeslaNotificationListener` (`com.teslamotors.tesla` 폰 키 알림) + `BluetoothAclReceiver`(`TRANSPORT_LE` 전용) + `GattConnectionInspector`(읽기 전용) + `ProximityCoordinator`(1.5s 디바운스 / 30s 쿨다운) |
-| 차량 제어 (`fleet/`) | `com.boltfortesla:tesla-fleet-sdk-kotlin-android:3.1.5`, `AndroidKeyStore` EC P-256(`PURPOSE_AGREE_KEY`) `SharedSecretFetcher`, PKCE OAuth + Refresh Token Rotation, `RetryConfig(maxRetries = 0)` |
-| 음성 파이프라인 (`speech/product/`) | 기존 `"프렁크 열어줘"` 1종, `AssistantService` + `ProductMicrophoneService`, OpenAI `gpt-live-transcribe` 온라인 우선 + `sherpa-onnx` 로컬 Zipformer 폴백, Silero VAD + Option A 가드, 주머니 진동 안내 |
-| 외부 요구사항 | **중계 서버 없음.** 정적 공개키 파일(`https://<도메인>/.well-known/appspecific/com.tesla.3p.public-key.pem`)만 호스팅 |
+| 근접 감지 | 공식 폰 키 알림과 LE 연결 보조 신호. 폰 키 이탈 또는 차량 오디오(HFP/A2DP) 연결 감지 시 종료 |
+| 자동 제어 | 기존 기기 BLE 키와 Bluetooth 연결 권한 필요. 이미 연결된 차량이 없으면 검색 권한으로 단발 탐색 |
+| 음성 | 설정 → 음성 프렁크에서 Gemini 키를 등록하면 주변 대화와 호출어도 최대 10분간 Google에 연속 전송합니다. API 요금이 발생할 수 있습니다. |
+| 기기 인식 | 키 미등록·오프라인·연결 실패 시 Silero VAD와 Zipformer 사용. 통화 중에는 중지하고 종료 후 다시 듣습니다. |
+
+개발자 진단 → BLE 원샷·근접에서 기기 키 감지 여부, 최근 탐색 방식과 요청 시간, 음성 엔진을 확인합니다. 키 감지는 차량의 등록 승인이나 프렁크 열림을 뜻하지 않습니다.
 
 ## 빌드와 검증
 
@@ -129,7 +131,7 @@ Manifest의 기존 Android component identity와 사용자 VIN·앱 키·등록�
 
 홈은 실제 연결/인증·fresh P·음성 대기·인식 중·명령 진행을 구분한다. SDK 전송, 차량 ACK, BODY 열림 보고는 각각 다른 근거이며 실제 후드를 들어 올린 물리 완료로 합치지 않는다. OFF·동의 철회는 즉시 음성/명령을 봉인한다. 오디오와 BLE 정리 완료 전에는 예약을 반환하지 않으며 정리 불명은 재시작 필요다. 동의 false 저장 실패도 RAM에서는 철회하고 저장 오류를 유지한다.
 
-설정 → 음성 프렁크 → **OpenAI 음성 인식 (API 키)**에서 전송에 동의하고 자신의 키를 등록하면 인터넷 연결 시 OpenAI 실시간 전사를 우선한다. 호출어와 짧은 발화(주변 대화·거절될 입력 포함)가 전송되며 API 요금이 발생할 수 있다. 키 미등록·오프라인·통신 오류에는 기기에서 인식한다. 기기에서 키를 삭제해도 OpenAI에서 발급한 키 자체는 해지되지 않는다.
+현재 음성 설정과 전송 범위는 위 [핵심 구성](#핵심-구성)을 따른다.
 
 제품 음성은 기기에 녹음 파일로 저장하지 않는다. 개발 확인용 인식 텍스트와 종료 결과는 앱 내부 백업 제외 영역에 보관하고 홈에 최근 결과를 표시한다. 일반 로그에는 원문을 쓰지 않는다. 수동 마이크 진단은 별도이며 저장 녹음은 전송하지 않는다.
 

@@ -144,9 +144,7 @@ data class FieldRecord(
     val frunkVoiceRecognition: FrunkVoiceRecognitionResult? = null,
     val navigationObservation: VehicleNavigationObservation? = null,
     val productVoiceDiagnostic: ProductVoiceDiagnostic? = null,
-    val fleet: com.heytesla.app.fleet.FleetMetric? = null,
-    val fleetOutcome: com.heytesla.app.fleet.FleetDiagnosticOutcome? = null,
-    val grantedScopes: List<String>? = null,
+    val frunkOutcome: com.heytesla.app.vehicle.ble.FrunkDiagnosticOutcome? = null,
 )
 
 /** JSON `state` 객체에 쓸 수 있는 키. 여기 없는 키는 인코딩 단계에서 버린다. */
@@ -419,14 +417,13 @@ object FieldStateKeys {
  */
 object FieldEvents {
     private val fixedCodes = setOf(
-        ProductVoiceDiagnosticJson.EVENT, "FLEET_METRIC", "PHONE_KEY_CONNECTED", "PHONE_KEY_DISCONNECTED",
-        "LE_CONNECTED", "LE_DISCONNECTED", "PROXIMITY_ENTER", "PROXIMITY_LEAVE", "FLEET_ON", "FLEET_OFF",
-        "FLEET_OAUTH_SIGNED_IN", "FLEET_OAUTH_FAILED", "FLEET_SIGNED_OUT",
+        ProductVoiceDiagnosticJson.EVENT, "PHONE_KEY_CONNECTED", "PHONE_KEY_DISCONNECTED",
+        "LE_CONNECTED", "LE_DISCONNECTED", "PROXIMITY_ENTER", "PROXIMITY_LEAVE", "PROXIMITY_ON", "PROXIMITY_OFF",
+        "CAR_AUDIO_CONNECTED",
         "PROXIMITY_NOTIFICATION_STOP",
         "BLE_KEY_PRESENT", "BLE_KEY_ABSENT", "BLE_KEY_UNKNOWN",
         "PROXIMITY_FGS_START_DENIED", "PROXIMITY_FGS_DESTROYED",
         "PROXIMITY_DEPARTED", "PROXIMITY_COOLDOWN", "PROXIMITY_ACCESS_REQUIRED",
-        "FLEET_CONFIG_REQUIRED", "FLEET_LOGIN_REQUIRED",
         "PRODUCT_VOICE_CONSENT_GRANTED",
         "PRODUCT_VOICE_CONSENT_REVOKED",
         "PRODUCT_VOICE_START_REQUESTED",
@@ -793,7 +790,7 @@ object FieldEvents {
 
     fun isAllowed(code: String): Boolean {
         if (code.isEmpty() || code.length > MAX_CODE_LENGTH) return false
-        if (code in fixedCodes || code in ProductServiceLog.fleetOutcomeEvents) return true
+        if (code in fixedCodes || code in ProductServiceLog.frunkOutcomeEvents) return true
         if (numericCode(code, "ASSOCIATION_FAILED_CODE_")) return true
         if (numericCode(code, "SPEECH_SUPPORT_SUPPORT_ERROR_")) return true
         if (numericCode(code, "SPEECH_SUPPORT_RECOGNIZER_ERROR_")) return true
@@ -895,14 +892,9 @@ internal object FieldJson {
             } ?: "null",
         )
         append(",\"connectionObservation\":null")
-        if (record.event == "FLEET_OAUTH_SIGNED_IN" && record.grantedScopes != null) {
-            val scopes = com.heytesla.app.fleet.safeGrantedScopes(record.grantedScopes)
-            append(",\"fleet\":{\"grantedScopes\":")
-            scopes.joinTo(this, separator = ",", prefix = "[", postfix = "]", transform = ::quote)
-            append('}')
-        } else if (record.event in ProductServiceLog.fleetOutcomeEvents && record.fleetOutcome != null) {
-            val outcome = record.fleetOutcome
-            append(",\"fleet\":{\"reason\":").append(outcome.reason?.let(::quote) ?: "null")
+        if (record.event in ProductServiceLog.frunkOutcomeEvents && record.frunkOutcome != null) {
+            val outcome = record.frunkOutcome
+            append(",\"frunk\":{\"reason\":").append(outcome.reason?.let(::quote) ?: "null")
             outcome.route?.let { append(",\"route\":").append(quote(it.name)) }
             outcome.discovery?.let { append(",\"discovery\":").append(quote(it.name)) }
             outcome.elapsedMs?.let { append(",\"elapsedMs\":").append(it.coerceAtLeast(0)) }
@@ -915,9 +907,6 @@ internal object FieldJson {
                 append(",\"locked\":").append(snapshot.locked)
             }
             append('}')
-        } else record.fleet?.let { metric ->
-            append(",\"fleet\":{\"step\":").append(quote(metric.step.name))
-            append(",\"elapsedMs\":").append(metric.elapsedMs.coerceAtLeast(0)).append('}')
         }
         if (record.version >= 39) {
             append(",\"productVoiceDiagnostic\":")

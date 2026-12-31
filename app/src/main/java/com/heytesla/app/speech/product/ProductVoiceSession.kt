@@ -91,7 +91,7 @@ internal class ProductVoiceSession(private val phrases: SpeechCommandPhraseSet =
 
     fun retryInterrupted(reason: String?, blocked: String?) = isAudioPause(reason) && retryCapture(blocked)
 
-    private fun retryCapture(blocked: String?): Boolean {
+    fun retryCapture(blocked: String?): Boolean {
         if (completed || audioPhase != AudioPhase.CAPTURED || gate != null ||
             !microphoneReleased || !captureClean || !streamCleanupConfirmed ||
             !recognizerReady || stopReason.get() != null) return false
@@ -131,9 +131,19 @@ internal class ProductVoiceSession(private val phrases: SpeechCommandPhraseSet =
         if (!streamCleanupConfirmed) stop(CLEANUP_FAILED)
         if (failure != null) stop(failure)
         if (stopReason.get() != null) return Decision.STOP
+        return decide(requireNotNull(result.text), startedAt, now)
+    }
+
+    fun acceptStream(text: String, startedAt: Long, now: Long): Decision {
+        if (completed || audioPhase != AudioPhase.CAPTURED || stopReason.get() != null || gate != null ||
+            !recognizerReady || !captureClean || !microphoneReleased || !streamCleanupConfirmed) return Decision.STOP
+        return decide(text, startedAt, now)
+    }
+
+    private fun decide(text: String, startedAt: Long, now: Long): Decision {
         val policy = FrunkVoicePolicy(Long.MAX_VALUE, startedAt, phrases)
         gate = policy
-        if (policy.command(now, SpeechTrialMode.DIRECT_MIC, true, listOf(requireNotNull(result.text)), null)) {
+        if (policy.command(now, SpeechTrialMode.DIRECT_MIC, true, listOf(text), null)) {
             audioPhase = AudioPhase.ACCEPTED
             return Decision.ACCEPTED
         }

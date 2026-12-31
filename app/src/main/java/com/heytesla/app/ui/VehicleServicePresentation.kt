@@ -1,9 +1,7 @@
 package com.heytesla.app.ui
 
 import com.heytesla.app.DiagnosticState
-import com.heytesla.app.fleet.FleetAuthStatus
-import com.heytesla.app.fleet.FleetConfigStatus
-import com.heytesla.app.fleet.FleetStage
+import com.heytesla.app.vehicle.ble.FrunkStage
 import com.heytesla.app.proximity.ProximityStage
 import com.heytesla.app.speech.product.ProductVoiceGuardReason
 import com.heytesla.app.speech.product.ProductVoiceSession
@@ -14,8 +12,8 @@ internal enum class VehicleServiceStatus {
     RESTART_REQUIRED, STOPPING, OFF, FAILED, WAITING, PROXIMITY_NEAR,
     CONSENT_REQUIRED, ASSISTANT_REQUIRED, ASSISTANT_NOT_READY, MICROPHONE_REQUIRED,
     VOICE_PREPARING, LISTENING, RECOGNIZING, COMMAND_READY,
-    CHECKING_VEHICLE, WAKING_VEHICLE, EXECUTING, BLOCKED, STOPPED,
-    VOICE_PREFERENCE_FAILED, FLEET_FAILED, VOICE_FAILED,
+    CHECKING_VEHICLE, EXECUTING, BLOCKED, STOPPED,
+    VOICE_PREFERENCE_FAILED, BLE_FAILED, VOICE_FAILED,
 }
 
 internal enum class ProductFrunkResult { NONE, SENT, ACKNOWLEDGED, TIMEOUT_UNKNOWN }
@@ -38,7 +36,7 @@ internal data class VehicleServicePresentation(
 
     val error: Boolean get() = voicePreferenceFailed || kind == VehicleServiceStatus.RESTART_REQUIRED ||
         kind == VehicleServiceStatus.FAILED || kind == VehicleServiceStatus.BLOCKED ||
-        kind == VehicleServiceStatus.FLEET_FAILED || kind == VehicleServiceStatus.VOICE_FAILED
+        kind == VehicleServiceStatus.BLE_FAILED || kind == VehicleServiceStatus.VOICE_FAILED
 }
 
 internal fun productCleanupUncertain(state: DiagnosticState): Boolean =
@@ -47,19 +45,19 @@ internal fun productCleanupUncertain(state: DiagnosticState): Boolean =
 
 /** 표시 전용: 런타임 상태만 번역하며 마이크나 제어 권한을 부여하지 않는다. */
 internal fun vehicleServicePresentation(state: DiagnosticState): VehicleServicePresentation {
-    val fleet = state.fleet
+    val frunk = state.frunk
     val voice = state.productVoice
     val frunkResult = when {
-        fleet.stage == FleetStage.PREPARING -> ProductFrunkResult.NONE
-        fleet.stage == FleetStage.TIMEOUT_UNKNOWN -> ProductFrunkResult.TIMEOUT_UNKNOWN
-        fleet.frunkCommandAcknowledged -> ProductFrunkResult.ACKNOWLEDGED
-        fleet.frunkCommandSent -> ProductFrunkResult.SENT
+        frunk.stage == FrunkStage.PREPARING -> ProductFrunkResult.NONE
+        frunk.stage == FrunkStage.TIMEOUT_UNKNOWN -> ProductFrunkResult.TIMEOUT_UNKNOWN
+        frunk.frunkCommandAcknowledged -> ProductFrunkResult.ACKNOWLEDGED
+        frunk.frunkCommandSent -> ProductFrunkResult.SENT
         else -> ProductFrunkResult.NONE
     }
     val preferenceFailed = state.productVoiceConsentSaveFailed || voice.reason == "VOICE_PREFERENCE_FAILED"
 
     fun status(kind: VehicleServiceStatus, text: String, subtitle: String? = null): VehicleServicePresentation {
-        val latency = fleet.lastLatencyMs?.let { " (${it}ms)" }.orEmpty()
+        val latency = frunk.lastLatencyMs?.let { " (${it}ms)" }.orEmpty()
         val resultText = when (frunkResult) {
             ProductFrunkResult.NONE -> null
             ProductFrunkResult.SENT -> "이번 회차 프렁크 요청 전송 · 차량 응답 대기"
@@ -101,30 +99,22 @@ internal fun vehicleServicePresentation(state: DiagnosticState): VehicleServiceP
     if (state.wakeWord.wakeWordPreferenceFailed) {
         return status(VehicleServiceStatus.BLOCKED, "호출어 설정 확인 필요 · 설정에서 다시 저장해 주세요")
     }
-    val bleAvailable = state.bluetoothPermission && fleet.bleKeyPresent == true
-    if (!bleAvailable && fleet.configStatus != FleetConfigStatus.READY) {
-        return status(VehicleServiceStatus.BLOCKED, "Fleet API 설정 필요 · 설정에서 OAuth 정보를 입력해 주세요")
+    if (!state.bluetoothPermission) return status(VehicleServiceStatus.BLOCKED, "Bluetooth 연결 권한 필요")
+    if (frunk.bleKeyPresent != true) return status(VehicleServiceStatus.BLOCKED, "기기 BLE 키 확인 필요")
+    if (frunk.stage == FrunkStage.CHECKING_VEHICLE) {
+        return status(VehicleServiceStatus.CHECKING_VEHICLE, "Bluetooth로 차량 상태 확인 중")
     }
-    if (!bleAvailable && fleet.authStatus != FleetAuthStatus.SIGNED_IN) {
-        return status(VehicleServiceStatus.BLOCKED, "Tesla 로그인 필요 · 설정에서 다시 로그인해 주세요")
-    }
-    if (fleet.stage == FleetStage.CHECKING_VEHICLE) {
-        return status(VehicleServiceStatus.CHECKING_VEHICLE, "차량 주차 상태 확인 중 · P 확인 전")
-    }
-    if (fleet.stage == FleetStage.WAKING_VEHICLE) {
-        return status(VehicleServiceStatus.WAKING_VEHICLE, "차량 깨우기 요청 중 · 응답 대기")
-    }
-    if (fleet.stage == FleetStage.SENDING_COMMAND) {
+    if (frunk.stage == FrunkStage.SENDING_COMMAND) {
         return status(VehicleServiceStatus.EXECUTING, "프렁크 개방 서명 명령 전송 중 · 물리 열림 확인 전")
     }
-    if (fleet.stage == FleetStage.TIMEOUT_UNKNOWN) {
-        return status(VehicleServiceStatus.FLEET_FAILED, "응답 시간 초과 · 자동 재시도 안 함")
+    if (frunk.stage == FrunkStage.TIMEOUT_UNKNOWN) {
+        return status(VehicleServiceStatus.BLE_FAILED, "응답 시간 초과 · 자동 재시도 안 함")
     }
-    if (fleet.stage == FleetStage.FAILED) {
-        return status(VehicleServiceStatus.FLEET_FAILED, "Fleet API 오류 · ${fleetReasonLabel(fleet.reason)}")
+    if (frunk.stage == FrunkStage.FAILED) {
+        return status(VehicleServiceStatus.BLE_FAILED, "Bluetooth 요청 실패 · ${frunkReasonLabel(frunk.reason)}")
     }
-    if (fleet.stage == FleetStage.BLOCKED) {
-        return status(VehicleServiceStatus.BLOCKED, "명령 차단 · ${fleetReasonLabel(fleet.reason)}")
+    if (frunk.stage == FrunkStage.BLOCKED) {
+        return status(VehicleServiceStatus.BLOCKED, "명령 차단 · ${frunkReasonLabel(frunk.reason)}")
     }
 
     if (voice.stage == ProductVoiceStage.FAILED ||
@@ -209,16 +199,19 @@ private fun voiceFailureLabel(reason: String?): String? = when (reason) {
     else -> null
 }
 
-internal fun fleetReasonLabel(reason: String?): String = when (reason) {
-    "NETWORK_OFFLINE" -> "네트워크 연결 없음 (음영 지역)"
+internal fun frunkReasonLabel(reason: String?): String = when (reason) {
     "GEAR_NOT_PARK" -> "주차(P) 상태가 아님"
     "VEHICLE_MOVING" -> "차량 이동 중"
     "DRIVE_STATE_UNAVAILABLE" -> "차량 기어 상태 확인 불가"
     "FRUNK_ALREADY_OPEN" -> "프렁크가 이미 열려 있음"
-    "VIRTUAL_KEY_NOT_PAIRED" -> "차량에 가상 키 등록 필요"
-    "AUTH_RELOGIN_REQUIRED", "NOT_SIGNED_IN" -> "Tesla 재로그인 필요"
-    "WAKE_COOLDOWN_ACTIVE" -> "차량 깨우기 쿨다운 중"
-    "WAKE_UP_FAILED", "VEHICLE_WAKE_TIMEOUT" -> "차량 깨우기 응답 없음"
+    "BLE_KEY_NOT_PAIRED" -> "기기 BLE 키 확인 필요"
+    "BLE_SCAN_PERMISSION_REQUIRED" -> "Bluetooth 검색 권한 필요"
+    "BLE_CONNECT_PERMISSION_REQUIRED" -> "Bluetooth 연결 권한 필요"
+    "BLE_ADAPTER_OFF" -> "Bluetooth 꺼짐"
+    "BLE_SCAN_FAILED" -> "차량 검색 실패"
+    "BLE_CONNECT_FAILED" -> "차량 연결 실패"
+    "BLE_SESSION_FAILED" -> "차량 인증·통신 실패"
+    "VEHICLE_STATE_UNAVAILABLE" -> "차량 상태 확인 불가"
     "COMMAND_TIMEOUT_UNKNOWN" -> "전송 후 응답 시간 초과"
     null -> "상태 확인 필요"
     else -> reason

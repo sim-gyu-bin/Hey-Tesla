@@ -21,29 +21,10 @@ import android.os.SystemClock
 import android.service.voice.VoiceInteractionService
 import com.heytesla.app.app.SessionPolicy
 import com.heytesla.app.diagnostics.SpeechTrialSummary
-import com.heytesla.app.fleet.FleetAuthStatus
-import com.heytesla.app.fleet.FleetCommandResult
-import com.heytesla.app.fleet.FleetConfig
-import com.heytesla.app.fleet.FleetConfigStatus
-import com.heytesla.app.fleet.FleetConfigStore
-import com.heytesla.app.fleet.FleetFrunkController
-import com.heytesla.app.fleet.FleetMetric
-import com.heytesla.app.fleet.FleetOAuthClient
-import com.heytesla.app.fleet.FleetSessionCacheStore
-import com.heytesla.app.fleet.FleetStage
-import com.heytesla.app.fleet.FleetState
-import com.heytesla.app.fleet.FleetTokenResult
-import com.heytesla.app.fleet.FleetTokenStore
-import com.heytesla.app.fleet.FleetUsageMeter
-import com.heytesla.app.fleet.PreferencesFleetUsageStore
-import com.heytesla.app.fleet.FleetVehicleSnapshot
-import com.heytesla.app.fleet.FleetVirtualKeyStore
-import com.heytesla.app.fleet.FleetImportedKeyStore
-import com.heytesla.app.fleet.PartnerRegistrationResult
-import com.heytesla.app.fleet.VehicleCommandIntent
-import com.heytesla.app.fleet.FleetDiagnosticOutcome
-import com.heytesla.app.fleet.extractGrantedScopes
-import com.heytesla.app.fleet.safeFleetReason
+import com.heytesla.app.vehicle.ble.FrunkCommandResult
+import com.heytesla.app.vehicle.ble.FrunkDiagnosticOutcome
+import com.heytesla.app.vehicle.ble.FrunkStage
+import com.heytesla.app.vehicle.ble.FrunkState
 import com.heytesla.app.logging.FIELD_LOG_RELATIVE_PATH
 import com.heytesla.app.logging.FieldEventSink
 import com.heytesla.app.logging.FieldLogStatus
@@ -53,7 +34,7 @@ import com.heytesla.app.logging.ProductVoiceDiagnosticJson
 import com.heytesla.app.vehicle.ble.BleAttempt
 import com.heytesla.app.vehicle.ble.TeslaBleKeyStore
 import com.heytesla.app.vehicle.ble.oneShotFrunk
-import com.heytesla.app.fleet.FrunkRoute
+import com.heytesla.app.vehicle.ble.FrunkRoute
 import com.heytesla.app.proximity.BluetoothAclReceiver
 import com.heytesla.app.proximity.GattConnectionInspector
 import com.heytesla.app.proximity.GattSnapshot
@@ -68,15 +49,14 @@ import com.heytesla.app.proximity.ProximitySignalSource
 import com.heytesla.app.proximity.ProximityState
 import com.heytesla.app.proximity.TeslaNotificationListener
 import com.heytesla.app.speech.SpeechCommandPhraseSet
-import com.heytesla.app.speech.product.OpenAiKey
-import com.heytesla.app.speech.product.OpenAiKeyStatus
-import com.heytesla.app.speech.product.OpenAiKeyStore
+import com.heytesla.app.speech.product.GeminiKey
+import com.heytesla.app.speech.product.GeminiKeyStore
+import com.heytesla.app.speech.product.VoiceKeyStatus
 import com.heytesla.app.speech.product.ProductHapticPreference
 import com.heytesla.app.speech.product.ProductTranscription
 import com.heytesla.app.speech.product.ProductVoiceCompletion
 import com.heytesla.app.speech.product.ProductVoiceDiagnostic
 import com.heytesla.app.speech.product.ProductVoiceHaptics
-import com.heytesla.app.speech.product.ProductVoiceKeySource
 import com.heytesla.app.speech.product.ProductVoiceModels
 import com.heytesla.app.speech.product.ProductVoicePreload
 import com.heytesla.app.speech.product.ProductVoiceSession
@@ -89,14 +69,12 @@ import com.heytesla.app.speech.product.ProductVoiceTranscriptWriteResult
 import com.heytesla.app.speech.product.ProductVoiceTranscriptWriter
 import com.heytesla.app.speech.product.ProductWakeWordPreference
 import com.heytesla.app.speech.product.WakeWordState
-import com.heytesla.app.speech.product.reader
 import com.heytesla.app.vehicle.frunk.FrunkVoiceRecognition
 import com.heytesla.app.vehicle.frunk.FrunkVoiceRecognitionResult
 import com.heytesla.app.vehicle.key.VehicleVinController
 import com.heytesla.app.vehicle.key.VehicleVinState
 import com.heytesla.app.vehicle.key.VehicleVinStatus
 import com.heytesla.app.vehicle.key.VehicleVinStore
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -177,18 +155,16 @@ data class DiagnosticState(
     val vehicleVin: VehicleVinState = VehicleVinState(),
     val fieldLog: FieldLogStatus = FieldLogStatus(),
     val proximity: ProximityState = ProximityState(),
-    val fleet: FleetState = FleetState(),
-    val diagnosticSnapshot: FleetVehicleSnapshot? = null,
-    val diagnosticQueryRunning: Boolean = false,
-    val diagnosticQueryError: String? = null,
+    val frunk: FrunkState = FrunkState(),
+    val lastVoiceDiagnostic: ProductVoiceDiagnostic? = null,
     val productVoiceConsent: Boolean = false,
     val productVoiceConsentSaveFailed: Boolean = false,
     val productHapticsEnabled: Boolean = true,
     val productHapticsPending: Boolean = true,
     val productHapticsPreferenceFailed: Boolean = false,
     val wakeWord: WakeWordState = WakeWordState(),
-    val openAiKeyStatus: OpenAiKeyStatus = OpenAiKeyStatus.CHECKING,
-    val openAiKeyWriteFailed: Boolean = false,
+    val geminiKeyStatus: VoiceKeyStatus = VoiceKeyStatus.CHECKING,
+    val geminiKeyWriteFailed: Boolean = false,
     val productTranscriptSavedCount: Int = 0,
     val productTranscriptWriteFailure: String? = null,
     val productVoiceResults: List<ProductVoiceTranscriptRecord> = emptyList(),
@@ -219,7 +195,7 @@ class DiagnosticRuntime private constructor(
         productionStores = true,
     )
 
-    /** 계측 테스트 전용 격리 생성자. 생산 VIN·키·Fleet 설정·로그·설정을 건드리지 않는다. */
+    /** 계측 테스트 전용 격리 생성자. 생산 VIN·키·로그·설정을 건드리지 않는다. */
     internal constructor(
         app: DiagnosticApp,
         vehicleVinStore: VehicleVinStore,
@@ -251,39 +227,7 @@ class DiagnosticRuntime private constructor(
     private val activationPreference = ServiceActivationPreference(app, "${fieldMarkerName}_activation")
     private val hapticPreference = app.hapticPreference(fieldMarkerName)
     private val wakeWordPreference = app.wakeWordPreference(fieldMarkerName)
-    private val voiceKeys = if (productionStores) OpenAiKeyStore(app) else null
-    private val fleetVirtualKeyStore = FleetVirtualKeyStore(if (productionStores) FleetImportedKeyStore(app) else null)
-    private val fleetConfigStore = if (productionStores) FleetConfigStore(app) else null
-    private val fleetTokenStore = if (productionStores) FleetTokenStore(app) else null
-    private val fleetSessionCacheStore = if (productionStores) FleetSessionCacheStore(app) else null
-    private val fleetUsage = FleetUsageMeter(if (productionStores) PreferencesFleetUsageStore(app) else null)
-    private val sharedHttpClient = FleetFrunkController.defaultHttpClient()
-    private val fleetOAuthClient = fleetTokenStore?.let { store ->
-        FleetOAuthClient(store, sharedHttpClient, onRefreshedScopes = { scopes ->
-            scope.launch {
-                update { state ->
-                    if (state.fleet.authStatus != FleetAuthStatus.SIGNED_IN) state
-                    else state.copy(fleet = state.fleet.copy(grantedScopes = scopes))
-                }
-            }
-        })
-    }
-    private val fleetController = if (fleetOAuthClient != null && fleetSessionCacheStore != null) {
-        FleetFrunkController(
-            virtualKeyStore = fleetVirtualKeyStore,
-            oauthClient = fleetOAuthClient,
-            sessionCacheStore = fleetSessionCacheStore,
-            isNetworkValidated = { FleetFrunkController.isNetworkValidated(app) },
-            nowMs = ::now,
-            onMetric = ::recordFleetMetric,
-            onStage = ::onFleetStageChanged,
-            sharedHttpClient = sharedHttpClient,
-            usageMeter = fleetUsage,
-            onUsageChanged = { usage -> update { it.copy(fleet = it.fleet.copy(usage = usage)) } },
-        )
-    } else null
-
-    @Volatile private var cachedFleetConfig: FleetConfig? = null
+    private val geminiKeys = if (productionStores) GeminiKeyStore(app) else null
     @Volatile private var approachGeneration = 0L
 
     private val proximityCoordinator = ProximityCoordinator()
@@ -296,7 +240,7 @@ class DiagnosticRuntime private constructor(
         val vin: String,
         val phrases: SpeechCommandPhraseSet,
         val preload: ProductVoicePreload,
-        val keyStatus: OpenAiKeyStatus,
+        val geminiStatus: VoiceKeyStatus,
         var service: ProductMicrophoneService? = null,
         var sealed: Boolean = false,
         var utterance: Long = 0,
@@ -304,7 +248,7 @@ class DiagnosticRuntime private constructor(
 
     private var nextProductVoiceId = 0L
     private var productVoiceLease: ProductVoiceLease? = null
-    private var fleetCommandRunning = false
+    private var frunkCommandRunning = false
     private var restoreSuppressedReason: String? = null
     private var guardService: ProximityGuardService? = null
     private var guardStartPending = false
@@ -370,14 +314,14 @@ class DiagnosticRuntime private constructor(
         val consent = try { fieldMarker.getBoolean("product_voice_consent", false) } catch (_: Exception) { false }
         update { it.copy(productVoiceConsent = consent) }
         scope.launch {
-            val status = withContext(Dispatchers.IO) { voiceKeys?.status() ?: OpenAiKeyStatus.ABSENT }
-            update { it.copy(openAiKeyStatus = status) }
+            val gemini = withContext(Dispatchers.IO) { geminiKeys?.status() ?: VoiceKeyStatus.ABSENT }
+            update { it.copy(geminiKeyStatus = gemini) }
         }
         scope.launch {
             val restored = withContext(Dispatchers.IO) { wakeWordPreference.restore() }
             update { it.copy(wakeWord = restored) }
         }
-        restoreFleetState()
+        restoreBleKey()
         loadOrSaveHaptics()
         restoreProductVoiceResults()
         vehicleVinController.restore()
@@ -397,6 +341,8 @@ class DiagnosticRuntime private constructor(
             IntentFilter().apply {
                 addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
                 addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+                addAction(android.bluetooth.BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED)
+                addAction(android.bluetooth.BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
             },
             Context.RECEIVER_EXPORTED,
         )
@@ -452,9 +398,9 @@ class DiagnosticRuntime private constructor(
     private fun vehicleVinWorkBlockedReason(): String? {
         val s = state.value
         if (diagnosticCleanupUncertain) return "VIN_CHANGE_BLOCKED_CLEANUP"
-        if (productVoiceLease != null || fleetCommandRunning || policy.current != null || microphone != null ||
+        if (productVoiceLease != null || frunkCommandRunning || policy.current != null || microphone != null ||
             speechDiagnosticId != null || s.sessionId != null || s.speechDiagnosticActive ||
-            s.serviceEnabled || s.serviceActive || s.diagnosticQueryRunning
+            s.serviceEnabled || s.serviceActive
         ) return "VIN_CHANGE_BLOCKED_ACTIVE_WORK"
         if (!activityVisible) return "VISIBLE_UI_REQUIRED"
         if (app.getSystemService(KeyguardManager::class.java)?.isDeviceLocked != false) return "UNLOCKED_UI_REQUIRED"
@@ -463,38 +409,12 @@ class DiagnosticRuntime private constructor(
 
     private fun vehicleVinSaving(): Boolean = vehicleVinController.state.status == VehicleVinStatus.SAVING
 
-    // ── Fleet 설정 · 가상 키 · OAuth ───────────────────────────────────────────
-
-    private fun restoreFleetState() {
+    private fun restoreBleKey() {
         scope.launch {
-            val (configStatus, config, authStatus, keyReady, fingerprint, grantedScopes) = withContext(Dispatchers.IO) {
-                val (cfgStatus, cfg) = fleetConfigStore?.status() ?: (FleetConfigStatus.UNCONFIGURED to null)
-                val (tokStatus, tokens) = fleetTokenStore?.status() ?: (FleetAuthStatus.SIGNED_OUT to null)
-                val ready = if (productionStores) fleetVirtualKeyStore.isReady() else false
-                val fp = if (ready) try { fleetVirtualKeyStore.publicKeyFingerprint() } catch (_: Exception) { null } else null
-                FleetRestoreResult(cfgStatus, cfg, tokStatus, ready, fp, tokens?.accessToken?.let(::extractGrantedScopes).orEmpty())
-            }
             val bleKey = if (productionStores) withContext(Dispatchers.IO) {
                 try { TeslaBleKeyStore().hasKey() } catch (_: Exception) { null }
             } else null
-            cachedFleetConfig = config
-            update { current ->
-                current.copy(
-                    fleet = current.fleet.copy(
-                        configStatus = configStatus,
-                        authStatus = authStatus,
-                        bleKeyPresent = bleKey,
-                        grantedScopes = grantedScopes,
-                        usage = fleetUsage.snapshot(),
-                        virtualKeyReady = keyReady,
-                        publicKeyFingerprint = fingerprint,
-                        usingImportedKey = fleetVirtualKeyStore.usingImportedKey,
-                        signingKeyFailed = productionStores && !keyReady,
-                        domain = config?.domain,
-                        region = config?.region ?: current.fleet.region,
-                    ),
-                )
-            }
+            update { it.copy(frunk = it.frunk.copy(bleKeyPresent = bleKey, bleKeyChecked = true)) }
             if (productionStores) event(when (bleKey) {
                 true -> "BLE_KEY_PRESENT"
                 false -> "BLE_KEY_ABSENT"
@@ -504,280 +424,36 @@ class DiagnosticRuntime private constructor(
         }
     }
 
-    private data class FleetRestoreResult(
-        val configStatus: FleetConfigStatus,
-        val config: FleetConfig?,
-        val authStatus: FleetAuthStatus,
-        val virtualKeyReady: Boolean,
-        val fingerprint: String?,
-        val grantedScopes: List<String>,
-    )
-
-    internal fun canEditFleetConfig(): Boolean = fleetConfigStore != null && activityVisible &&
-        productVoiceLease == null && !fleetCommandRunning && !state.value.fleet.signingKeyPending &&
-        state.value.fleet.configStatus != FleetConfigStatus.CHECKING &&
-        state.value.fleet.configStatus != FleetConfigStatus.SAVING &&
-        app.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false
-
-    internal fun changeFleetSigningKey(pem: ByteArray?) {
-        check(Looper.myLooper() == Looper.getMainLooper())
-        val controller = fleetController
-        if (controller == null || !canEditFleetConfig() || state.value.diagnosticQueryRunning) {
-            pem?.fill(0)
-            update { it.copy(fleet = it.fleet.copy(signingKeyFailed = true)) }
-            return
-        }
-        update { it.copy(fleet = it.fleet.copy(signingKeyPending = true, signingKeyFailed = false)) }
-        scope.launch {
-            val fingerprint = try {
-                withContext(Dispatchers.IO) {
-                    controller.changeSigningKey(pem)
-                    fleetVirtualKeyStore.publicKeyFingerprint()
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                null
-            } finally {
-                pem?.fill(0)
-            }
-            update {
-                val fleet = it.fleet
-                it.copy(fleet = fleet.copy(
-                    signingKeyPending = false,
-                    signingKeyFailed = fingerprint == null,
-                    virtualKeyReady = fingerprint != null || fleet.virtualKeyReady,
-                    usingImportedKey = fleetVirtualKeyStore.usingImportedKey,
-                    publicKeyFingerprint = fingerprint ?: fleet.publicKeyFingerprint,
-                    partnerRegistrationStatus = if (fingerprint != null) null else fleet.partnerRegistrationStatus,
-                ))
-            }
-        }
-    }
-
-    internal fun saveFleetConfig(config: FleetConfig?): Boolean {
-        check(Looper.myLooper() == Looper.getMainLooper())
-        val store = fleetConfigStore ?: return false
-        if (!canEditFleetConfig()) return false
-        update {
-            it.copy(
-                fleet = it.fleet.copy(
-                    configStatus = FleetConfigStatus.SAVING,
-                    writeFailed = false,
-                    partnerRegistrationStatus = null,
-                ),
-            )
-        }
-        scope.launch {
-            val (saved, statusPair) = withContext(Dispatchers.IO) {
-                val ok = store.save(config)
-                if (config == null) {
-                    fleetOAuthClient?.clearSession()
-                    fleetSessionCacheStore?.save(null)
-                }
-                ok to store.status()
-            }
-            cachedFleetConfig = statusPair.second
-            val expected = if (config == null) FleetConfigStatus.UNCONFIGURED else FleetConfigStatus.READY
-            val authStatus = if (config == null) FleetAuthStatus.SIGNED_OUT else state.value.fleet.authStatus
-            update { current ->
-                current.copy(
-                    fleet = current.fleet.copy(
-                        configStatus = statusPair.first,
-                        authStatus = authStatus,
-                        grantedScopes = if (config == null) emptyList() else current.fleet.grantedScopes,
-                        domain = statusPair.second?.domain,
-                        region = statusPair.second?.region ?: current.fleet.region,
-                        writeFailed = !saved || statusPair.first != expected,
-                    ),
-                )
-            }
-        }
-        return true
-    }
-
-    internal fun fleetPublicKeyPem(): String? = if (productionStores && !state.value.fleet.signingKeyPending) {
-        try {
-            val pem = fleetVirtualKeyStore.publicKeyPem()
-            val fp = fleetVirtualKeyStore.publicKeyFingerprint()
-            update { it.copy(fleet = it.fleet.copy(virtualKeyReady = true, publicKeyFingerprint = fp)) }
-            pem
-        } catch (_: Exception) {
-            null
-        }
-    } else null
-
-    internal fun createFleetAuthUrl(): String? {
-        val config = cachedFleetConfig ?: return null
-        val oauth = fleetOAuthClient ?: return null
-        return oauth.createAuthorizationUrl(config)
-    }
-
-    internal fun fleetVirtualKeyPairUrl(): String? {
-        val domain = cachedFleetConfig?.domain ?: return null
-        return "https://tesla.com/_ak/$domain"
-    }
-
-    internal fun handleFleetOAuthCallback(code: String?, stateParam: String?, error: String?) {
-        val oauth = fleetOAuthClient ?: return
-        scope.launch {
-            val result = oauth.exchangeAuthorizationCode(code, stateParam, error)
-            when (result) {
-                is FleetTokenResult.Valid -> {
-                    val scopes = result.grantedScopes
-                    update {
-                        it.copy(
-                            fleet = it.fleet.copy(
-                                authStatus = FleetAuthStatus.SIGNED_IN,
-                                grantedScopes = scopes,
-                            ),
-                        )
-                    }
-                    record("FLEET_OAUTH_SIGNED_IN", grantedScopes = scopes)
-                }
-                is FleetTokenResult.ReloginRequired -> {
-                    update {
-                        it.copy(
-                            fleet = it.fleet.copy(
-                                authStatus = FleetAuthStatus.EXPIRED_NEEDS_LOGIN,
-                                grantedScopes = emptyList(),
-                                reason = safeFleetReason(result.reason),
-                            ),
-                        )
-                    }
-                    event("FLEET_OAUTH_FAILED")
-                }
-                is FleetTokenResult.TransientFailure -> {
-                    update { it.copy(fleet = it.fleet.copy(reason = safeFleetReason(result.reason))) }
-                    event("FLEET_OAUTH_FAILED")
-                }
-            }
-        }
-    }
-
-    internal fun logoutFleet() {
-        check(Looper.myLooper() == Looper.getMainLooper())
-        if (productVoiceLease != null || fleetCommandRunning) return
-        scope.launch {
-            withContext(Dispatchers.IO) {
-                fleetOAuthClient?.clearSession()
-                fleetSessionCacheStore?.save(null)
-            }
-            update {
-                it.copy(
-                    fleet = it.fleet.copy(
-                        authStatus = FleetAuthStatus.SIGNED_OUT,
-                        grantedScopes = emptyList(),
-                        stage = FleetStage.IDLE,
-                        frunkCommandSent = false,
-                        frunkCommandAcknowledged = false,
-                    ),
-                )
-            }
-            event("FLEET_SIGNED_OUT")
-        }
-    }
-
-    internal fun registerFleetPartnerDomain() {
-        check(Looper.myLooper() == Looper.getMainLooper())
-        val config = cachedFleetConfig ?: return
-        val oauth = fleetOAuthClient ?: return
-        update { it.copy(fleet = it.fleet.copy(partnerRegistrationStatus = "등록 요청 중")) }
-        scope.launch {
-            val result = oauth.registerPartnerDomain(config)
-            val label = when (result) {
-                PartnerRegistrationResult.Registered -> "도메인 등록 완료"
-                is PartnerRegistrationResult.Failed -> "등록 실패 (${result.reason})"
-            }
-            update { it.copy(fleet = it.fleet.copy(partnerRegistrationStatus = label)) }
-        }
-    }
-
-    internal fun runDiagnosticVehicleQuery() {
-        check(Looper.myLooper() == Looper.getMainLooper())
-        if (state.value.diagnosticQueryRunning || state.value.fleet.signingKeyPending ||
-            productVoiceLease != null || fleetCommandRunning) return
-        val config = cachedFleetConfig
-        val vin = vehicleVinSnapshot()
-        val controller = fleetController
-        if (config == null || vin == null || controller == null) {
-            diagnosticQueryFailed("FLEET_QUERY_NOT_READY")
-            return
-        }
-        update { it.copy(diagnosticQueryRunning = true, diagnosticQueryError = null, diagnosticSnapshot = null) }
-        scope.launch {
-            val result = try {
-                controller.queryVehicleState(config, vin)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                diagnosticQueryFailed(FleetFrunkController.classifyReason(error))
-                return@launch
-            }
-            result.fold(
-                onSuccess = { snapshot ->
-                    update {
-                        it.copy(
-                            diagnosticQueryRunning = false,
-                            diagnosticSnapshot = snapshot,
-                            diagnosticQueryError = null,
-                        )
-                    }
-                    record("FLEET_DIAGNOSTIC_QUERY_OK", fleetOutcome = FleetDiagnosticOutcome(null, snapshot))
-                },
-                onFailure = { diagnosticQueryFailed(it.message) },
-            )
-        }
-    }
-
-    private fun diagnosticQueryFailed(code: String?) {
-        val reason = safeFleetReason(code)
-        update {
-            it.copy(
-                diagnosticQueryRunning = false,
-                diagnosticSnapshot = null,
-                diagnosticQueryError = reason,
-                fleet = if (reason == "AUTH_RELOGIN_REQUIRED") it.fleet.copy(
-                    authStatus = FleetAuthStatus.EXPIRED_NEEDS_LOGIN,
-                    grantedScopes = emptyList(),
-                ) else it.fleet,
-            )
-        }
-        record("FLEET_DIAGNOSTIC_QUERY_FAILED", fleetOutcome = FleetDiagnosticOutcome(reason))
-    }
-
     // ── 스캔 없는 근접 감지 + 서비스 ON/OFF ────────────────────────────────────
 
     fun setVehicleServiceEnabled(enabled: Boolean) {
         check(Looper.myLooper() == Looper.getMainLooper())
         if (!enabled) {
-            stopFleetService("DISABLED")
+            stopProximityService("DISABLED")
             return
         }
         if (state.value.serviceActive || guardStartPending) return
-        startFleetService(restoring = false)
+        startProximityService(restoring = false)
     }
 
     fun vehicleServiceBlockedReason(requireVisible: Boolean = true): String? {
         if (diagnosticCleanupUncertain) return "LOCAL_CLEANUP_FAILED_RESTART_REQUIRED"
         vehicleVinController.readinessReason()?.let { return it }
         if (requireVisible && !activityVisible) return "VISIBLE_UI_REQUIRED"
-        if (productVoiceLease != null || fleetCommandRunning) return "LEASE_UNAVAILABLE"
+        if (productVoiceLease != null || frunkCommandRunning) return "LEASE_UNAVAILABLE"
         val s = state.value
         if (policy.current != null || microphone != null || s.speechDiagnosticActive) return "LEASE_UNAVAILABLE"
         if (!s.notificationListenerGranted && !s.bluetoothPermission) return "PROXIMITY_ACCESS_REQUIRED"
-        if (productionStores && !(s.bluetoothPermission && s.fleet.bleKeyPresent == true)) {
-            if (s.fleet.configStatus != FleetConfigStatus.READY) return "FLEET_CONFIG_REQUIRED"
-            if (s.fleet.authStatus != FleetAuthStatus.SIGNED_IN) return "FLEET_LOGIN_REQUIRED"
-        }
+        if (productionStores && !s.bluetoothPermission) return "BLE_CONNECT_PERMISSION_REQUIRED"
+        if (productionStores && s.frunk.bleKeyPresent != true) return "BLE_KEY_NOT_PAIRED"
         return null
     }
 
-    private fun startFleetService(restoring: Boolean) {
+    private fun startProximityService(restoring: Boolean) {
         refresh()
         val blocked = vehicleServiceBlockedReason(requireVisible = !restoring)
         if (blocked != null) {
-            if (guardService != null) stopFleetService(blocked)
+            if (guardService != null) stopProximityService(blocked)
             else update { it.copy(serviceStopReason = blocked) }
             return
         }
@@ -810,14 +486,14 @@ class DiagnosticRuntime private constructor(
                 serviceActive = true,
                 serviceStopReason = null,
                 proximity = proximityCoordinator.snapshot(notificationListenerConnected, lastGattCount),
-                fleet = it.fleet.beginApproach(explicitStart),
+                frunk = it.frunk.beginApproach(explicitStart),
                 productVoice = ProductVoiceState(),
             )
         }
-        event("FLEET_ON")
+        event("PROXIMITY_ON")
     }
 
-    fun stopFleetService(reason: String = "USER_STOP") {
+    fun stopProximityService(reason: String = "USER_STOP") {
         check(Looper.myLooper() == Looper.getMainLooper())
         val userStop = reason == "USER_STOP" || reason == "DISABLED" ||
             reason == "PRODUCT_VOICE_NOTIFICATION_STOP" || reason == "PROXIMITY_NOTIFICATION_STOP"
@@ -851,14 +527,14 @@ class DiagnosticRuntime private constructor(
                 proximity = proximityCoordinator.snapshot(notificationListenerConnected, lastGattCount),
             )
         }
-        event("FLEET_OFF")
+        event("PROXIMITY_OFF")
     }
 
     internal fun guardEnabled(): Boolean {
         if (!state.value.serviceEnabled || restoreSuppressedReason != null) return false
         if (try { activationPreference.enabled() } catch (_: Exception) { false }) return true
         restoreSuppressedReason = "SETTINGS_READ_FAILED"
-        stopFleetService("SETTINGS_READ_FAILED")
+        stopProximityService("SETTINGS_READ_FAILED")
         return false
     }
 
@@ -869,11 +545,11 @@ class DiagnosticRuntime private constructor(
     }
 
     internal fun guardDestroyed(service: ProximityGuardService) {
-        if (guardService === service) stopFleetService("PROXIMITY_FGS_DESTROYED")
+        if (guardService === service) stopProximityService("PROXIMITY_FGS_DESTROYED")
     }
 
     internal fun guardStartDenied() {
-        stopFleetService("PROXIMITY_FGS_START_DENIED")
+        stopProximityService("PROXIMITY_FGS_START_DENIED")
         event("PROXIMITY_FGS_START_DENIED")
     }
 
@@ -883,7 +559,7 @@ class DiagnosticRuntime private constructor(
         when (guardRestoreAction(s, restoreSuppressedReason, guardStartPending)) {
             GuardRestoreAction.SUPPRESSED -> update { it.copy(serviceStopReason = restoreSuppressedReason) }
             GuardRestoreAction.WAIT -> return
-            GuardRestoreAction.START -> startFleetService(restoring = true)
+            GuardRestoreAction.START -> startProximityService(restoring = true)
         }
     }
 
@@ -895,8 +571,23 @@ class DiagnosticRuntime private constructor(
     }
 
     // 차량 모드는 중지 신호로만 쓴다. 일반 이어폰 연결이나 통화는 탑승 근거가 아니다.
-    private fun endProximity() {
-        val action = proximityCoordinator.endObservation(now())
+    internal fun onCarAudioConnected() {
+        val trial = trialId
+        handler.post {
+            if (trial != trialId) return@post
+            when (state.value.proximity.stage) {
+                com.heytesla.app.proximity.ProximityStage.NEAR,
+                com.heytesla.app.proximity.ProximityStage.DEBOUNCING -> {
+                    event("CAR_AUDIO_CONNECTED")
+                    endProximity("CAR_BOARDED")
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    private fun endProximity(reason: String = "PROXIMITY_DEPARTED") {
+        val action = proximityCoordinator.endObservation(now(), reason)
         update { it.copy(proximity = proximityCoordinator.snapshot(notificationListenerConnected, lastGattCount)) }
         handleProximityAction(action)
     }
@@ -963,7 +654,7 @@ class DiagnosticRuntime private constructor(
     private fun onProximityEntered() {
         approachGeneration++
         val s = state.value
-        if (!s.serviceEnabled || !s.serviceActive || s.fleet.signingKeyPending) return
+        if (!s.serviceEnabled || !s.serviceActive) return
         if (app.getSystemService(android.app.UiModeManager::class.java)?.currentModeType ==
             android.content.res.Configuration.UI_MODE_TYPE_CAR) {
             endProximity()
@@ -976,7 +667,7 @@ class DiagnosticRuntime private constructor(
             update { it.copy(productVoice = ProductVoiceState(ProductVoiceStage.BLOCKED, blocked)) }
             return
         }
-        if (productVoiceLease != null || fleetCommandRunning || policy.current != null ||
+        if (productVoiceLease != null || frunkCommandRunning || policy.current != null ||
             microphone != null || s.speechDiagnosticActive
         ) {
             return
@@ -988,10 +679,9 @@ class DiagnosticRuntime private constructor(
             return
         }
 
-        val keyStatus = s.openAiKeyStatus
         val preload = ProductVoicePreload(phrases)
         preload.start(scope) { canceled ->
-            val deferLocal = ProductVoicePreload.deferLocal(keyStatus) { ProductTranscription.online(app) }
+            val deferLocal = ProductVoicePreload.deferLocal(s.geminiKeyStatus) { ProductTranscription.online(app) }
             ProductVoiceModels.prepare(app, ::now, phrases, deferLocal, canceled)
         }
 
@@ -1000,14 +690,14 @@ class DiagnosticRuntime private constructor(
             vin = vin,
             phrases = phrases,
             preload = preload,
-            keyStatus = keyStatus,
+            geminiStatus = s.geminiKeyStatus,
         )
         productVoiceLease = lease
         update {
             it.copy(
                 productVoice = ProductVoiceState(ProductVoiceStage.PREPARING),
                 productVoiceRecognitionOutcome = null,
-                fleet = it.fleet.beginApproach(),
+                frunk = it.frunk.beginApproach(),
             )
         }
         event("PRODUCT_VOICE_START_REQUESTED")
@@ -1087,10 +777,10 @@ class DiagnosticRuntime private constructor(
         return if (productVoiceAllowed(id) == null) lease.phrases else null
     }
 
-    internal fun productVoiceKeySource(id: Long, service: ProductMicrophoneService): ProductVoiceKeySource {
+    internal fun geminiReader(id: Long, service: ProductMicrophoneService): (() -> GeminiKey?)? {
         val lease = productVoiceLease
         check(lease != null && lease.id == id && lease.service === service && !lease.sealed)
-        return ProductVoiceKeySource(lease.keyStatus, lease.keyStatus.reader(voiceKeys))
+        return if (lease.geminiStatus == VoiceKeyStatus.REGISTERED) ({ geminiKeys?.read() }) else null
     }
 
     internal suspend fun takeProductModels(
@@ -1153,6 +843,9 @@ class DiagnosticRuntime private constructor(
             }
         } else null
         val observation = if (blocked != null) value.copy(outcome = "SEALED") else value
+        if (observation.engine != null || observation.guardReason != null) {
+            update { it.copy(lastVoiceDiagnostic = observation) }
+        }
         val observationReason = blocked ?: reason
         val field = record(ProductVoiceDiagnosticJson.EVENT, productVoiceDiagnostic = observation) ?: return
         if (utterance == null) return
@@ -1246,10 +939,8 @@ class DiagnosticRuntime private constructor(
     }
 
     private fun dispatchFrunkOpen(vin: String) {
-        if (fleetCommandRunning) return
-        fleetCommandRunning = true
-        val controller = fleetController
-        val config = cachedFleetConfig
+        if (frunkCommandRunning) return
+        frunkCommandRunning = true
         val commandTrial = trialId
         val generation = approachGeneration
         val started = now()
@@ -1257,47 +948,35 @@ class DiagnosticRuntime private constructor(
             val s = state.value
             return trialId == commandTrial && generation == approachGeneration && s.serviceActive && s.serviceEnabled &&
                 s.productVoiceConsent && s.proximity.stage == com.heytesla.app.proximity.ProximityStage.NEAR &&
-                cachedFleetConfig === config && now() - started in 0 until 40_000L
+                s.bluetoothPermission && s.frunk.bleKeyPresent == true && now() - started in 0 until 40_000L
         }
         scope.launch {
             try {
-                onFleetStageChanged(FleetStage.CHECKING_VEHICLE, null)
-                val read: (suspend () -> FleetVehicleSnapshot?)? =
-                    if (controller != null && config != null && state.value.fleet.authStatus == FleetAuthStatus.SIGNED_IN) {
-                        { controller.queryVehicleState(config, vin).getOrNull() }
-                    } else null
-                var route = FrunkRoute.BLE_ONESHOT
+                update { it.copy(frunk = it.frunk.copy(stage = FrunkStage.CHECKING_VEHICLE)) }
+                val route = FrunkRoute.BLE_ONESHOT
                 val attempt = BleAttempt(::now, ::current)
-                val result = attempt.execute({
-                    oneShotFrunk(app, vin, ::now, it, read)
-                }) { reason ->
-                    if (controller == null || config == null) return@execute FleetCommandResult.Blocked(reason)
-                    route = FrunkRoute.FLEET_FALLBACK
-                    record("BLE_FALLBACK_TO_FLEET", fleetOutcome = FleetDiagnosticOutcome(reason,
-                        route = route, elapsedMs = now() - started, discovery = attempt.discovery))
-                    if (!current() || vehicleVinSnapshot() != vin) FleetCommandResult.Blocked("COMMAND_CANCELED")
-                    else controller.executeCommand(VehicleCommandIntent.FRUNK_OPEN, config, vin, ::current)
-                }
-                val outcome = FleetDiagnosticOutcome(result.diagnostic.reason, result.diagnostic.snapshot,
+                val result = attempt.execute { oneShotFrunk(app, vin, ::now, it) }
+                val outcome = FrunkDiagnosticOutcome(result.diagnostic.reason, result.diagnostic.snapshot,
                     route, now() - started, attempt.discovery)
-                update { it.copy(fleet = it.fleet.copy(lastRoute = route)) }
+                update { it.copy(frunk = it.frunk.copy(lastRoute = route,
+                    lastDiscovery = attempt.discovery, lastLatencyMs = outcome.elapsedMs)) }
                 if (trialId != commandTrial || approachGeneration != generation) {
                     val code = when (result) {
-                        is FleetCommandResult.Acknowledged -> "TESLA_FRUNK_COMMAND_ACKNOWLEDGED"
-                        is FleetCommandResult.Blocked -> "TESLA_FRUNK_BLOCKED"
-                        is FleetCommandResult.TimeoutUnknown -> "TESLA_FRUNK_RESULT_UNKNOWN"
-                        is FleetCommandResult.Failed -> "TESLA_FRUNK_FAILED"
+                        is FrunkCommandResult.Acknowledged -> "TESLA_FRUNK_COMMAND_ACKNOWLEDGED"
+                        is FrunkCommandResult.Blocked -> "TESLA_FRUNK_BLOCKED"
+                        is FrunkCommandResult.TimeoutUnknown -> "TESLA_FRUNK_RESULT_UNKNOWN"
+                        is FrunkCommandResult.Failed -> "TESLA_FRUNK_FAILED"
                     }
-                    record(code, fleetOutcome = outcome)
+                    record(code, frunkOutcome = outcome)
                     return@launch
                 }
                 when (result) {
-                    is FleetCommandResult.Acknowledged -> {
+                    is FrunkCommandResult.Acknowledged -> {
                         proximityCoordinator.markCommandCompleted(now())
                         update {
                             it.copy(
-                                fleet = it.fleet.copy(
-                                    stage = FleetStage.ACKNOWLEDGED,
+                                frunk = it.frunk.copy(
+                                    stage = FrunkStage.ACKNOWLEDGED,
                                     lastShiftState = result.diagnostic.snapshot?.shiftState,
                                     frunkCommandSent = true,
                                     frunkCommandAcknowledged = true,
@@ -1308,14 +987,14 @@ class DiagnosticRuntime private constructor(
                             )
                         }
                         productHaptics.acknowledged()
-                        record("TESLA_FRUNK_COMMAND_ACKNOWLEDGED", fleetOutcome = outcome)
+                        record("TESLA_FRUNK_COMMAND_ACKNOWLEDGED", frunkOutcome = outcome)
                     }
-                    is FleetCommandResult.TimeoutUnknown -> {
+                    is FrunkCommandResult.TimeoutUnknown -> {
                         proximityCoordinator.markCommandCompleted(now())
                         update {
                             it.copy(
-                                fleet = it.fleet.copy(
-                                    stage = FleetStage.TIMEOUT_UNKNOWN,
+                                frunk = it.frunk.copy(
+                                    stage = FrunkStage.TIMEOUT_UNKNOWN,
                                     frunkCommandSent = true,
                                     frunkCommandAcknowledged = false,
                                     lastLatencyMs = result.totalMs,
@@ -1325,63 +1004,40 @@ class DiagnosticRuntime private constructor(
                             )
                         }
                         productHaptics.finished(failed = true)
-                        record("TESLA_FRUNK_RESULT_UNKNOWN", fleetOutcome = outcome)
+                        record("TESLA_FRUNK_RESULT_UNKNOWN", frunkOutcome = outcome)
                     }
-                    is FleetCommandResult.Blocked -> {
+                    is FrunkCommandResult.Blocked -> {
                         proximityCoordinator.markSessionEnded(now(), checkNotNull(result.diagnostic.reason))
                         update {
                             it.copy(
-                                fleet = it.fleet.copy(
-                                    stage = FleetStage.BLOCKED,
+                                frunk = it.frunk.copy(
+                                    stage = FrunkStage.BLOCKED,
                                     reason = result.diagnostic.reason,
                                 ),
                                 proximity = proximityCoordinator.snapshot(notificationListenerConnected, lastGattCount),
                             )
                         }
                         productHaptics.finished(failed = true)
-                        record("TESLA_FRUNK_BLOCKED", fleetOutcome = outcome)
+                        record("TESLA_FRUNK_BLOCKED", frunkOutcome = outcome)
                     }
-                    is FleetCommandResult.Failed -> {
+                    is FrunkCommandResult.Failed -> {
                         proximityCoordinator.markSessionEnded(now(), checkNotNull(result.diagnostic.reason))
                         update {
                             it.copy(
-                                fleet = it.fleet.copy(
-                                    stage = FleetStage.FAILED,
-                                    authStatus = if (result.authInvalid) FleetAuthStatus.EXPIRED_NEEDS_LOGIN
-                                    else it.fleet.authStatus,
-                                    grantedScopes = if (result.authInvalid) emptyList() else it.fleet.grantedScopes,
+                                frunk = it.frunk.copy(
+                                    stage = FrunkStage.FAILED,
                                     reason = result.diagnostic.reason,
                                 ),
                                 proximity = proximityCoordinator.snapshot(notificationListenerConnected, lastGattCount),
                             )
                         }
                         productHaptics.finished(failed = true)
-                        record("TESLA_FRUNK_FAILED", fleetOutcome = outcome)
+                        record("TESLA_FRUNK_FAILED", frunkOutcome = outcome)
                     }
                 }
             } finally {
-                fleetCommandRunning = false
+                frunkCommandRunning = false
             }
-        }
-    }
-
-    private fun onFleetStageChanged(stage: FleetStage, reason: String?) {
-        scope.launch {
-            update {
-                it.copy(
-                    fleet = it.fleet.copy(
-                        stage = stage,
-                        frunkCommandSent = it.fleet.frunkCommandSent || stage == FleetStage.SENDING_COMMAND,
-                        reason = reason?.let(::safeFleetReason) ?: it.fleet.reason,
-                    ),
-                )
-            }
-        }
-    }
-
-    private fun recordFleetMetric(metric: FleetMetric) {
-        handler.post {
-            record("FLEET_METRIC", fleetMetric = metric)
         }
     }
 
@@ -1402,22 +1058,22 @@ class DiagnosticRuntime private constructor(
         }
     }
 
-    // ── OpenAI 키 · 호출어 · 진동 · 동의 ───────────────────────────────────────
+    // ── Gemini 키 · 호출어 · 진동 · 동의 ───────────────────────────────────────
 
-    internal fun canEditOpenAiKey(): Boolean = voiceKeys != null && activityVisible &&
-        productVoiceLease == null && state.value.openAiKeyStatus != OpenAiKeyStatus.CHECKING &&
-        state.value.openAiKeyStatus != OpenAiKeyStatus.SAVING &&
+    internal fun canEditGeminiKey(): Boolean = geminiKeys != null && activityVisible &&
+        productVoiceLease == null && state.value.geminiKeyStatus != VoiceKeyStatus.CHECKING &&
+        state.value.geminiKeyStatus != VoiceKeyStatus.SAVING &&
         app.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false
 
-    internal fun updateOpenAiKey(key: OpenAiKey?): Boolean {
+    internal fun updateGeminiKey(key: GeminiKey?): Boolean {
         check(Looper.myLooper() == Looper.getMainLooper())
-        val store = voiceKeys ?: return false
-        if (!canEditOpenAiKey()) return false
-        update { it.copy(openAiKeyStatus = OpenAiKeyStatus.SAVING, openAiKeyWriteFailed = false) }
+        val store = geminiKeys ?: return false
+        if (!canEditGeminiKey()) return false
+        update { it.copy(geminiKeyStatus = VoiceKeyStatus.SAVING, geminiKeyWriteFailed = false) }
         scope.launch {
             val (saved, status) = withContext(Dispatchers.IO) { store.update(key) to store.status() }
-            val expected = if (key == null) OpenAiKeyStatus.ABSENT else OpenAiKeyStatus.REGISTERED
-            update { it.copy(openAiKeyStatus = status, openAiKeyWriteFailed = !saved || status != expected) }
+            val expected = if (key == null) VoiceKeyStatus.ABSENT else VoiceKeyStatus.REGISTERED
+            update { it.copy(geminiKeyStatus = status, geminiKeyWriteFailed = !saved || status != expected) }
         }
         return true
     }
@@ -1573,9 +1229,7 @@ class DiagnosticRuntime private constructor(
         speechTrial: SpeechTrialSummary? = null,
         frunkVoiceRecognition: FrunkVoiceRecognitionResult? = null,
         productVoiceDiagnostic: ProductVoiceDiagnostic? = null,
-        fleetMetric: FleetMetric? = null,
-        fleetOutcome: FleetDiagnosticOutcome? = null,
-        grantedScopes: List<String>? = null,
+        frunkOutcome: FrunkDiagnosticOutcome? = null,
     ): FieldRecord? {
         recordEvent("${now()} ms · $code")
         return try {
@@ -1590,9 +1244,7 @@ class DiagnosticRuntime private constructor(
                 speechTrial = speechTrial,
                 frunkVoiceRecognition = frunkVoiceRecognition,
                 productVoiceDiagnostic = productVoiceDiagnostic,
-                fleet = fleetMetric,
-                fleetOutcome = fleetOutcome,
-                grantedScopes = grantedScopes,
+                frunkOutcome = frunkOutcome,
             )
             fieldLog.enqueue(field)
             field
@@ -1615,8 +1267,8 @@ class DiagnosticRuntime private constructor(
             FieldStateKeys.NOTIFICATION_PERMISSION to s.notificationPermission,
             FieldStateKeys.SESSION_ACTIVE to (s.sessionId != null || productVoiceLease != null),
             FieldStateKeys.STOP_REASON to s.stopReason,
-            FieldStateKeys.FRUNK_COMMAND_SENT to s.fleet.frunkCommandSent,
-            FieldStateKeys.FRUNK_COMMAND_ACKNOWLEDGED to s.fleet.frunkCommandAcknowledged,
+            FieldStateKeys.FRUNK_COMMAND_SENT to s.frunk.frunkCommandSent,
+            FieldStateKeys.FRUNK_COMMAND_ACKNOWLEDGED to s.frunk.frunkCommandAcknowledged,
             FieldStateKeys.PRODUCT_VOICE_STAGE to s.productVoice.stage.name,
             FieldStateKeys.PRODUCT_VOICE_REASON to s.productVoice.reason,
             FieldStateKeys.PRODUCT_VOICE_CONSENT to s.productVoiceConsent,
@@ -1629,7 +1281,7 @@ class DiagnosticRuntime private constructor(
 
     internal fun acquireSpeechDiagnostic(cancel: () -> Unit): SessionPolicy.Session? {
         check(Looper.myLooper() == Looper.getMainLooper())
-        if (vehicleVinSaving() || diagnosticCleanupUncertain || productVoiceLease != null || fleetCommandRunning) return null
+        if (vehicleVinSaving() || diagnosticCleanupUncertain || productVoiceLease != null || frunkCommandRunning) return null
         if (!activityVisible || policy.current != null || microphone != null ||
             state.value.serviceActive || state.value.speechDiagnosticActive ||
             !granted(Manifest.permission.RECORD_AUDIO)
@@ -1662,7 +1314,6 @@ class DiagnosticRuntime private constructor(
         val listenerGranted = TeslaNotificationListener.isNotificationAccessGranted(app)
         update {
             it.copy(
-                fleet = it.fleet.copy(usage = fleetUsage.snapshot()),
                 bluetooth = bt,
                 assistant = assistantActive(),
                 microphonePermission = granted(Manifest.permission.RECORD_AUDIO),
@@ -1670,7 +1321,7 @@ class DiagnosticRuntime private constructor(
                 bluetoothScanPermission = granted(Manifest.permission.BLUETOOTH_SCAN),
                 notificationPermission = granted(Manifest.permission.POST_NOTIFICATIONS),
                 notificationListenerGranted = listenerGranted,
-                networkValidated = FleetFrunkController.isNetworkValidated(app),
+                networkValidated = ProductTranscription.online(app),
                 proximity = proximityCoordinator.snapshot(notificationListenerConnected, lastGattCount),
             )
         }
@@ -1681,7 +1332,7 @@ class DiagnosticRuntime private constructor(
 
     fun manualStart(context: Context) {
         if (vehicleVinSaving()) { event("VIN_SAVING"); return }
-        if (diagnosticCleanupUncertain || productVoiceLease != null || fleetCommandRunning) {
+        if (diagnosticCleanupUncertain || productVoiceLease != null || frunkCommandRunning) {
             event("SESSION_ALREADY_RUNNING")
             return
         }

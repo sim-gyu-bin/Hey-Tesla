@@ -16,7 +16,6 @@ import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.SystemClock
-import com.heytesla.app.fleet.BleDiscovery
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
@@ -167,8 +166,8 @@ internal class AndroidBleLink(private val context: Context, private val attempt:
         private val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
         suspend fun connect(context: Context, vin: String, store: TeslaBleKeyStore, attempt: BleAttempt,
-            useLink: suspend (AndroidBleLink, TeslaBleCredential) -> com.heytesla.app.fleet.FleetCommandResult,
-        ): com.heytesla.app.fleet.FleetCommandResult {
+            useLink: suspend (AndroidBleLink, TeslaBleCredential) -> FrunkCommandResult,
+        ): FrunkCommandResult {
             attempt.requireCurrent()
             attempt.stage = "BLE_CONNECT_PERMISSION_REQUIRED"
             check(context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED)

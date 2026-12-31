@@ -1,22 +1,19 @@
 # Android 네이티브 아키텍처
 
-> **v1.0.0 (`versionCode = 102`) 아키텍처 전환**: 자체 BLE 스캔(`:altbeacon`), 직접 GATT 연결, 수동 BLE 프로토콜/키 관리, CDM/위치 권한을 전면 제거하고 **스캔 없는 근접 감지(`proximity/`) + 기존 음성 파이프라인(`speech/product/`) + 중계 서버 없는 직접 Tesla Fleet API(`fleet/`, Bolt SDK `3.1.5`)** 단일 `:app` 모듈 구조로 전환했다. 기존 BLE 아키텍처는 `archive/ble-v0.101.0` 브랜치와 아래 역사 절에 보존한다. 현재 버전·설치·검증 수치는 [기기 검증 단일 정본](Device-Validation.md#현재-소스설치검증-상태)에만 둔다.
+> [차량 연동 기준](Tesla-Integration.md#문서-상태와-범위) · [기기 검증 상태](Device-Validation.md#현재-소스설치검증-상태)
 
 [Wiki 홈](Home.md) · [요구사항](Requirements.md) · [상태 머신](State-Machine.md)
 
-## v1.0.0 스캔 없는 근접 + 직접 Fleet API 구조
+## 근접 감지와 단발 BLE 제어
 
-- **단일 모듈**: `:app`만 유지(`:altbeacon` 및 `*.proto` 제거). 의존성에 `com.boltfortesla:tesla-fleet-sdk-kotlin-android:3.1.5` 추가.
+- `:app`에서 Bolt SDK 3.1.5의 생성된 Protobuf 타입과 `protobuf-javalite`만 차량 통신에 사용한다. 차량 HTTP 클라이언트나 OAuth 콜백은 없다.
 - **`proximity/`**:
   - `TeslaNotificationListener` (`NotificationListenerService`): Tesla 공식 앱(`com.teslamotors.tesla`)의 Phone Key 연결/해제 알림 변화만 비민감 분류(`TeslaNotificationParser`). 알림 원문 미저장·미로깅.
   - `BluetoothAclReceiver` + `GattConnectionInspector`: `TRANSPORT_LE` ACL 이벤트 및 `getConnectedDevices(GATT)` 읽기 전용 보조 확인(차량 오디오 `TRANSPORT_BREDR` 무시, BLE 스캔 0회, `connectGatt` 0회).
   - `ProximityCoordinator`: 1.5초 디바운스, 30초 이탈/완료 쿨다운, disarm/복원 시 과거 신호 미재생.
-- **`fleet/`**:
-  - `FleetVirtualKeyStore`: `AndroidKeyStore` EC P-256 (`PURPOSE_AGREE_KEY`) 하드웨어 키 관리, PEM 공개키 내보내기, Bolt SDK `SharedSecretFetcher`(`SHA-1(ECDH_X)[0..15]`).
-  - `FleetConfigStore` / `FleetTokenStore` / `FleetSessionCacheStore`: `no_backup/tesla-fleet-*.enc` AES-256-GCM 암호화 저장소(`ATOMIC_MOVE` + `fd.sync()`).
-  - `FleetOAuthClient` + `FleetCallbackActivity`: PKCE(`S256`) + 단일 `Mutex` Refresh Token Rotation + 15분 전 사전 갱신 + `POST /api/1/partner_accounts` 도메인 등록.
-  - `FleetFrunkController`: Bolt SDK 3.1.5 직접 호출, 공유 OkHttp `ConnectionPool`, 모든 차량 호출 `RetryConfig(maxRetries = 0)`(타임아웃 시 자동 재시도 금지), 명령 전 `vehicle_data` `drive_state` 주차 확인(`D`/`R`/`N`/이동/`ft!=0` 차단), 수면 시 명령 확정 후 5분당 최대 1회 `wake_up`, 세션 캐시 영속화.
-- **음성 파이프라인 유지**: Android 16 백그라운드 마이크 FGS 예외를 위해 `AssistantService`(`VoiceInteractionService`) + `ProductMicrophoneService` + `ProductVoiceController`("프렁크 열어줘" 1종, OpenAI `gpt-live-transcribe` 온라인 우선 + 로컬 `Zipformer` 폴백, Silero VAD + Option A 가드, 주머니 진동 안내)를 그대로 재사용한다.
+- `BluetoothAclReceiver`는 차량 오디오 HFP/A2DP 연결을 탑승 종료 신호로 처리한다. 일반 이어폰·워치는 제외한다.
+- `AssistantService`와 `ProductMicrophoneService`가 음성 회차를 시작한다. `GeminiLiveStream` 연결 실패 또는 키 미등록 시 `ProductVoiceController`가 로컬 Silero와 Zipformer로 전환한다.
+- `vehicle/ble/`는 정확한 명령 확인과 오디오 정리 후에만 기존 GATT 후보를 확인한다. 필요할 때만 최대 4초 스캔한다. 인증된 차량 상태를 검사하고 단발 전송한다. 응답이 불명확해도 다시 보내지 않는다.
 
 ## 과거 BLE 아키텍처 (v0.50–v0.101 역사 기록)
 

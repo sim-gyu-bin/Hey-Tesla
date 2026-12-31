@@ -6,7 +6,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class VehicleVinTest {
-    @Test fun normalizationPreservesFleetTargetUnderTurkishLocale() {
+    @Test fun normalizationPreservesBleTargetUnderTurkishLocale() {
         val previous = Locale.getDefault()
         try {
             Locale.setDefault(Locale.forLanguageTag("tr-TR"))

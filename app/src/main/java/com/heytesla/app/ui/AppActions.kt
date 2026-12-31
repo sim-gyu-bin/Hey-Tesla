@@ -1,6 +1,5 @@
 package com.heytesla.app.ui
 
-import com.heytesla.app.fleet.FleetConfig
 import com.heytesla.app.speech.SpeechTrialMode
 
 /** UI events only; the Activity and runtime retain ownership of side effects. */
@@ -13,20 +12,11 @@ internal class AppActions(
     val vehicleServiceBlockedReason: () -> String?,
     val setProductVoiceConsent: (Boolean) -> Unit,
     val setProductHaptics: (Boolean) -> Unit,
-    val canEditOpenAiKey: () -> Boolean,
-    val updateOpenAiKey: (com.heytesla.app.speech.product.OpenAiKey?) -> Boolean,
+    val canEditGeminiKey: () -> Boolean,
+    val updateGeminiKey: (com.heytesla.app.speech.product.GeminiKey?) -> Boolean,
     val canEditWakeWord: () -> Boolean,
     val wakeWordError: (String) -> String?,
     val saveWakeWord: (String) -> Boolean,
-    val canEditFleetConfig: () -> Boolean,
-    val saveFleetConfig: (FleetConfig?) -> Boolean,
-    val copyFleetPublicKey: () -> Boolean,
-    val changeFleetSigningKey: (ByteArray?) -> Unit,
-    val startFleetLogin: () -> Unit,
-    val logoutFleet: () -> Unit,
-    val registerFleetPartnerDomain: () -> Unit,
-    val openFleetVirtualKeyPair: () -> Unit,
-    val queryFleetVehicleState: () -> Unit,
     val refresh: () -> Unit,
     val startMicrophone: () -> Unit,
     val stopSession: () -> Unit,

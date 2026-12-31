@@ -1,12 +1,16 @@
 # 상태 머신
 
-> 실제 `TeslaConnectionStage`·`ProductVoiceStage`와 단발 프렁크 계약을 정의한다. 연결 준비는 [v80 통합 정본](Tesla-Integration.md#v80-인증된-수면-상태의-단발-ble-깨움), 음성은 [v78 모델 연결](Tesla-Integration.md#v78-검증-모델-연결)을 따른다. 버전·설치·저장 ON/OFF·실행검증 수치는 [기기 검증 단일 정본](Device-Validation.md#현재-소스설치검증-상태)에만 둔다. 기존 v76/v78 전이표와 UWB·좌표 전이는 역사로 보존한다. 최신 실행 결과는 기기 검증 정본을 따르며 실차는 미검증이고 v79 sleep 원인·실차 해결은 미확정이다.
+> [차량 연동 기준](Tesla-Integration.md#문서-상태와-범위) · [기기 검증 상태](Device-Validation.md#현재-소스설치검증-상태)
 
 [Wiki 홈](Home.md) · [요구사항](Requirements.md) · [네이티브 아키텍처](Native-Architecture.md)
 
 ## 상태와 소유권
 
 Kotlin domain 계층이 정책 전이를 정의하고, Android 서비스가 단일 활성 세션·이벤트 처리·오디오 수명을 소유한다. UI 재생성은 세션을 새로 시작하거나 차량 명령을 다시 보내는 사건이 아니다.
+
+폰 키 근접 확정 → Gemini 또는 기기 음성 대기 → 명령 인정 → 오디오 정리 → BLE 원샷 확인·전송 → 접수·차단·결과 불명으로 구분한다. 폰 키 이탈·차량 오디오 연결·사용자 OFF는 대기를 종료한다.
+
+## 과거 버전 전이표
 
 | 상태 출처 | 실제 enum | 의미 |
 | --- | --- | --- |

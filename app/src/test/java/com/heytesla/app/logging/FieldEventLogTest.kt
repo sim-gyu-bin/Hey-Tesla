@@ -1,8 +1,8 @@
 package com.heytesla.app.logging
 
 import com.heytesla.app.logging.legacy.*
-import com.heytesla.app.fleet.FleetDiagnosticOutcome
-import com.heytesla.app.fleet.FleetVehicleSnapshot
+import com.heytesla.app.vehicle.ble.FrunkDiagnosticOutcome
+import com.heytesla.app.vehicle.ble.VehicleStatusSnapshot
 import org.json.JSONObject
 import com.heytesla.app.diagnostics.SpeechTrialSummary
 import com.heytesla.app.speech.SpeechCommandDecision
@@ -33,71 +33,38 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 임시 디렉터리는 회수 근거로 남긴다. 제거 대상은 sink가 소유하는 새 archive뿐이다.
  */
 class FieldEventLogTest {
-    @Test fun signInLogsOnlyGrantedScopeNamesAndNeverAttachesThemToOtherEvents() {
-        val fields = listOf("vehicle_cmds", "private value", "vehicle_location", "vehicle_cmds", "openid.extra")
-        val signedIn = record("FLEET_OAUTH_SIGNED_IN").copy(grantedScopes = fields)
-        val encoded = FieldJson.encode(signedIn)
-        val fleet = JSONObject(encoded).getJSONObject("fleet")
-        assertEquals(setOf("grantedScopes"), fleet.keys().asSequence().toSet())
-        val granted = fleet.getJSONArray("grantedScopes")
-        assertEquals(listOf("vehicle_cmds", "vehicle_location"), List(granted.length()) { granted.getString(it) })
-        assertFalse(encoded.contains("private value"))
-        assertFalse(encoded.contains("openid.extra"))
-        assertFalse(FieldJson.encode(signedIn.copy(event = "FLEET_OAUTH_FAILED")).contains("grantedScopes"))
-        assertEquals(0, JSONObject(FieldJson.encode(signedIn.copy(grantedScopes = emptyList())))
-            .getJSONObject("fleet").getJSONArray("grantedScopes").length())
-    }
-
-    @Test fun diagnosticFailureOnlyRecordsBoundedFleetCodesAndCannotLeakMessages() {
-        val failure = record("FLEET_DIAGNOSTIC_QUERY_FAILED")
-        assertTrue(FieldEvents.isAllowed(failure.event))
-        for (reason in listOf("FLEET_HTTP_408", "VEHICLE_ASLEEP", "AUTH_HTTP_401", "NETWORK_OFFLINE",
-            "FLEET_FAULT_TIME_EXPIRED", "FLEET_FAULT_INVALID_SIGNATURE", "FLEET_ACTION_FAILED",
-            "FLEET_SECURITY_FAILED", "FLEET_INFOTAINMENT_FAILED")) {
-            val json = FieldJson.encode(failure.copy(fleetOutcome = FleetDiagnosticOutcome(reason)))
-            assertTrue(json.contains("\"fleet\":{\"reason\":\"$reason\"}"))
-        }
-        for (unsafe in listOf("PRIVATE_TOKEN", "FLEET_HTTP_408 private body", "FLEET_HTTP_123456",
-            "FLEET_FAULT_PRIVATE_TOKEN", "FLEET_FAULT_BUSY private body")) {
-            val json = FieldJson.encode(failure.copy(fleetOutcome = FleetDiagnosticOutcome(unsafe)))
-            assertTrue(json.contains("\"fleet\":{\"reason\":\"FLEET_QUERY_FAILED\"}"))
-            assertFalse(json.contains(unsafe))
-        }
-    }
-
-    @Test fun fleetOutcomeRecordsOnlyBoundedStateForTheMatchingEvent() {
-        val missing = FleetVehicleSnapshot(false, null, false, false, true, "online", 123L)
-        val blocked = FleetDiagnosticOutcome("DRIVE_STATE_UNAVAILABLE", missing)
-        val encoded = FieldJson.encode(record("TESLA_FRUNK_BLOCKED").copy(fleetOutcome = blocked))
-        val fleet = JSONObject(encoded).getJSONObject("fleet")
+    @Test fun frunkOutcomeRecordsOnlyBoundedStateForTheMatchingEvent() {
+        val missing = VehicleStatusSnapshot(false, null, false, false, true, "online", 123L)
+        val blocked = FrunkDiagnosticOutcome("DRIVE_STATE_UNAVAILABLE", missing)
+        val encoded = FieldJson.encode(record("TESLA_FRUNK_BLOCKED").copy(frunkOutcome = blocked))
+        val frunk = JSONObject(encoded).getJSONObject("frunk")
         assertEquals(setOf("reason", "onlineState", "driveStatePresent", "shiftState", "speedPresent",
-            "frontTrunkOpen", "locked"), fleet.keys().asSequence().toSet())
-        assertEquals("DRIVE_STATE_UNAVAILABLE", fleet.getString("reason"))
-        assertEquals("online", fleet.getString("onlineState"))
-        assertFalse(fleet.getBoolean("driveStatePresent"))
-        assertTrue(fleet.isNull("shiftState"))
-        assertFalse(fleet.getBoolean("speedPresent"))
-        assertFalse(fleet.getBoolean("frontTrunkOpen"))
-        assertTrue(fleet.getBoolean("locked"))
-        assertFalse(JSONObject(FieldJson.encode(record("PROXIMITY_ENTER").copy(fleetOutcome = blocked))).has("fleet"))
+            "frontTrunkOpen", "locked"), frunk.keys().asSequence().toSet())
+        assertEquals("DRIVE_STATE_UNAVAILABLE", frunk.getString("reason"))
+        assertEquals("online", frunk.getString("onlineState"))
+        assertFalse(frunk.getBoolean("driveStatePresent"))
+        assertTrue(frunk.isNull("shiftState"))
+        assertFalse(frunk.getBoolean("speedPresent"))
+        assertFalse(frunk.getBoolean("frontTrunkOpen"))
+        assertTrue(frunk.getBoolean("locked"))
+        assertFalse(JSONObject(FieldJson.encode(record("PROXIMITY_ENTER").copy(frunkOutcome = blocked))).has("frunk"))
 
-        val snap = FleetVehicleSnapshot(true, "PRIVATE_GEAR", true, null, null, "PRIVATE_BODY", 123L)
+        val snap = VehicleStatusSnapshot(true, "PRIVATE_GEAR", true, null, null, "PRIVATE_BODY", 123L)
         for ((event, reason) in listOf(
-            "FLEET_DIAGNOSTIC_QUERY_OK" to null,
             "TESLA_FRUNK_COMMAND_ACKNOWLEDGED" to null,
             "TESLA_FRUNK_RESULT_UNKNOWN" to "COMMAND_TIMEOUT_UNKNOWN",
-            "TESLA_FRUNK_FAILED" to "FLEET_HTTP_503",
+            "TESLA_FRUNK_FAILED" to "BLE_SCAN_FAILED",
             "TESLA_FRUNK_BLOCKED" to "PRIVATE_REASON",
         )) {
             assertTrue(FieldEvents.isAllowed(event))
-            val row = FieldJson.encode(record(event).copy(fleetOutcome = FleetDiagnosticOutcome(reason, snap)))
+            val row = FieldJson.encode(record(event).copy(frunkOutcome = FrunkDiagnosticOutcome(reason, snap)))
             assertFalse(row.contains("PRIVATE_"))
-            val summary = JSONObject(row).getJSONObject("fleet")
+            val summary = JSONObject(row).getJSONObject("frunk")
             assertEquals("unknown", summary.getString("onlineState"))
             assertEquals("UNKNOWN", summary.getString("shiftState"))
             assertTrue(summary.getBoolean("driveStatePresent"))
             if (reason == null) assertTrue(summary.isNull("reason"))
-            else assertEquals(if (reason == "PRIVATE_REASON") "FLEET_QUERY_FAILED" else reason, summary.getString("reason"))
+            else assertEquals(if (reason == "PRIVATE_REASON") "BLE_COMMAND_FAILED" else reason, summary.getString("reason"))
         }
     }
 

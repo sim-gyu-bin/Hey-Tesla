@@ -1,9 +1,7 @@
 package com.heytesla.app.ui
 
 import com.heytesla.app.DiagnosticState
-import com.heytesla.app.fleet.FleetAuthStatus
-import com.heytesla.app.fleet.FleetConfigStatus
-import com.heytesla.app.fleet.FleetStage
+import com.heytesla.app.vehicle.ble.FrunkStage
 import com.heytesla.app.proximity.ProximityStage
 import com.heytesla.app.speech.product.ProductVoiceStage
 
@@ -19,7 +17,7 @@ internal enum class RelayNode(val label: String) {
 internal data class HomeRelayPresentation(
     val signal: RelaySignal = RelaySignal.OFF,
     val proximity: RelayNode = RelayNode.IDLE,
-    val fleet: RelayNode = RelayNode.IDLE,
+    val ble: RelayNode = RelayNode.IDLE,
     val voice: RelayNode = RelayNode.IDLE,
     val frunk: RelayNode = RelayNode.IDLE,
     val frunkResult: ProductFrunkResult = ProductFrunkResult.NONE,
@@ -52,17 +50,15 @@ internal fun homeRelayPresentation(
         else -> RelayNode.ACTIVE
     }
 
-    val fleetConfigured = (state.fleet.configStatus == FleetConfigStatus.READY &&
-        state.fleet.authStatus == FleetAuthStatus.SIGNED_IN) ||
-        (state.bluetoothPermission && state.fleet.bleKeyPresent == true)
-    val fleetNode = when {
-        !fleetConfigured || state.fleet.stage == FleetStage.FAILED ||
-            state.fleet.stage == FleetStage.BLOCKED || state.fleet.stage == FleetStage.TIMEOUT_UNKNOWN ->
+    val bleReady = state.bluetoothPermission && state.frunk.bleKeyPresent == true
+    val bleNode = when {
+        !bleReady || state.frunk.stage == FrunkStage.FAILED ||
+            state.frunk.stage == FrunkStage.BLOCKED || state.frunk.stage == FrunkStage.TIMEOUT_UNKNOWN ->
             RelayNode.BLOCKED
-        state.fleet.stage == FleetStage.CHECKING_VEHICLE || state.fleet.stage == FleetStage.WAKING_VEHICLE ||
-            state.fleet.stage == FleetStage.SENDING_COMMAND || state.fleet.stage == FleetStage.PREPARING ->
+        state.frunk.stage == FrunkStage.CHECKING_VEHICLE ||
+            state.frunk.stage == FrunkStage.SENDING_COMMAND || state.frunk.stage == FrunkStage.PREPARING ->
             RelayNode.ACTIVE
-        fleetConfigured -> RelayNode.OBSERVED
+        bleReady -> RelayNode.OBSERVED
         else -> RelayNode.IDLE
     }
 
@@ -88,12 +84,12 @@ internal fun homeRelayPresentation(
 
     val signal = when {
         service.error -> RelaySignal.ERROR
-        proximityNode == RelayNode.BLOCKED || fleetNode == RelayNode.BLOCKED || voiceNode == RelayNode.BLOCKED ->
+        proximityNode == RelayNode.BLOCKED || bleNode == RelayNode.BLOCKED || voiceNode == RelayNode.BLOCKED ->
             RelaySignal.WARNING
         result == ProductFrunkResult.SENT -> RelaySignal.FRUNK_SENT
         result == ProductFrunkResult.ACKNOWLEDGED -> RelaySignal.FRUNK_ACK
         else -> when (status) {
-            VehicleServiceStatus.CHECKING_VEHICLE, VehicleServiceStatus.WAKING_VEHICLE,
+            VehicleServiceStatus.CHECKING_VEHICLE,
             VehicleServiceStatus.EXECUTING -> RelaySignal.BRIDGE
             VehicleServiceStatus.VOICE_PREPARING -> RelaySignal.VOICE_PREPARING
             VehicleServiceStatus.LISTENING -> RelaySignal.LISTENING
@@ -103,5 +99,5 @@ internal fun homeRelayPresentation(
             else -> RelaySignal.OFF
         }
     }
-    return HomeRelayPresentation(signal, proximityNode, fleetNode, voiceNode, frunkNode, result)
+    return HomeRelayPresentation(signal, proximityNode, bleNode, voiceNode, frunkNode, result)
 }

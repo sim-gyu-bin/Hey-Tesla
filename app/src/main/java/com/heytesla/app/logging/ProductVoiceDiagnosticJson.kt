@@ -37,25 +37,17 @@ internal object ProductVoiceDiagnosticJson {
         if (includeGuardReason && captureOutcome) {
             diagnostic.peakRms?.takeIf { it in 0..32768 }?.let { append(",\"peakRms\":").append(it) }
         }
-        if (includeGuardReason && captureOutcome && diagnostic.engine != null) {
+        if (includeGuardReason && (captureOutcome || diagnostic.engine == VoiceEngine.GEMINI_LIVE) && diagnostic.engine != null) {
             append(",\"engine\":").append(FieldJson.quote(diagnostic.engine.name))
-            // 준비·최종 응답 타임아웃을 구별하고, 과거 TIMEOUT을 새 관측으로 만들지 않는다.
-            if (diagnostic.engine == VoiceEngine.ZIPFORMER && diagnostic.fallback != null) {
-                append(",\"fallback\":").append(FieldJson.quote(diagnostic.fallback.name))
-                if (audioClean && diagnostic.fullLocalGuard != null) {
-                    append(",\"fullLocalGuard\":").append(FieldJson.quote(diagnostic.fullLocalGuard.code))
-                }
+            if (diagnostic.engine == VoiceEngine.GEMINI_LIVE && diagnostic.geminiStatus != null) {
+                append(",\"geminiStatus\":").append(FieldJson.quote(diagnostic.geminiStatus.name))
             }
-            if (diagnostic.engine == VoiceEngine.OPENAI_LIVE && diagnostic.fullLiveGuard != null &&
-                audioClean && outcome != null && utterance != null && utterance > 0 && diagnostic.decodeMs != null) {
-                append(",\"fullLiveGuard\":").append(FieldJson.quote(diagnostic.fullLiveGuard.code))
+            if (diagnostic.engine == VoiceEngine.ZIPFORMER && audioClean && diagnostic.fullLocalGuard != null) {
+                append(",\"fullLocalGuard\":").append(FieldJson.quote(diagnostic.fullLocalGuard.code))
             }
         }
         if (includeGuardReason) diagnostic.recordableGuardReason?.let {
             append(",\"guardReason\":").append(FieldJson.quote(it.code))
-            if (diagnostic.engine == null && diagnostic.fallback != null) {
-                append(",\"guardLiveFailure\":").append(FieldJson.quote(diagnostic.fallback.name))
-            }
         }
         append('}')
         Unit

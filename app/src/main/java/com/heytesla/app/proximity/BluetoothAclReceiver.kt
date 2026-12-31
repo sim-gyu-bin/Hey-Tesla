@@ -1,6 +1,9 @@
 package com.heytesla.app.proximity
 
 import android.Manifest
+import android.bluetooth.BluetoothA2dp
+import android.bluetooth.BluetoothClass
+import android.bluetooth.BluetoothHeadset
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
@@ -51,15 +54,35 @@ object GattConnectionInspector {
     }
 }
 
-/**
- * Bluetooth ACL 이벤트 보조 감지기.
- * - TRANSPORT_LE만 수신하고 차량 오디오(TRANSPORT_BREDR)는 무시한다.
- * - 자체 BLE 스캔 및 GATT 연결을 수행하지 않는다.
- */
+internal fun isCarAudioConnection(action: String, state: Int, deviceClass: Int?, name: String?): Boolean {
+    if (state != BluetoothProfile.STATE_CONNECTED ||
+        (action != BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED &&
+            action != BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)) return false
+    return when (deviceClass) {
+        BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET, BluetoothClass.Device.AUDIO_VIDEO_HEADPHONES,
+        BluetoothClass.Device.WEARABLE_WRIST_WATCH -> false
+        BluetoothClass.Device.AUDIO_VIDEO_CAR_AUDIO -> true
+        else -> name?.contains("Tesla", ignoreCase = true) == true
+    }
+}
+
+/** 오디오 프로필은 종료 신호로만, LE ACL은 보조 근접 신호로만 사용한다. */
 class BluetoothAclReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context?, intent: Intent?) {
         val appContext = context?.applicationContext as? DiagnosticApp ?: return
         val action = intent?.action ?: return
+        if (action == BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED ||
+            action == BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED) {
+            if (appContext.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) !=
+                PackageManager.PERMISSION_GRANTED) return
+            val audio = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java) ?: return
+            val car = try {
+                isCarAudioConnection(action, intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1),
+                    audio.bluetoothClass?.deviceClass, audio.name)
+            } catch (_: SecurityException) { false }
+            if (car) appContext.runtime.onCarAudioConnected()
+            return
+        }
         val kind = when (action) {
             BluetoothDevice.ACTION_ACL_CONNECTED -> ProximitySignalKind.CONNECTED
             BluetoothDevice.ACTION_ACL_DISCONNECTED -> ProximitySignalKind.DISCONNECTED

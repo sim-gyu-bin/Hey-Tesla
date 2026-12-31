@@ -57,9 +57,26 @@ internal object ProductMicCapture {
         utterance: ProductUtteranceBuffer,
         now: () -> Long,
         stopped: AtomicReference<String?>,
-        onAudio: (ProductUtteranceBuffer) -> Unit,
         beforeStart: suspend () -> Boolean,
         onListening: suspend () -> Unit,
+    ): ProductCaptureResult = record(context, audioManager, now, stopped, beforeStart, onListening) { chunk, count, at ->
+        val status = utterance.append(chunk, count, at)
+        when (status) {
+            ProductUtteranceBuffer.Status.OBSERVED -> true
+            ProductUtteranceBuffer.Status.TRUNCATED -> stopped.compareAndSet(null, ProductVoiceSession.TRUNCATED)
+            ProductUtteranceBuffer.Status.CLOCK_REVERSED -> stopped.compareAndSet(null, "PRODUCT_VOICE_CLOCK_REVERSED")
+            else -> false
+        }
+    }
+
+    suspend fun record(
+        context: Context,
+        audioManager: AudioManager?,
+        now: () -> Long,
+        stopped: AtomicReference<String?>,
+        beforeStart: suspend () -> Boolean,
+        onListening: suspend () -> Unit,
+        consume: (ByteArray, Int, Long) -> Boolean,
     ): ProductCaptureResult = withContext(Dispatchers.IO) {
         var record: AudioRecord? = null
         var callback: AudioManager.AudioRecordingCallback? = null
@@ -119,38 +136,15 @@ internal object ProductMicCapture {
                             }
                         }
                         if (stopped.get() != null) break
-                        when (utterance.checkTime(observedAt)) {
-                            ProductUtteranceBuffer.Status.TRUNCATED -> {
-                                failure = ProductVoiceSession.TRUNCATED
-                                break
-                            }
-                            ProductUtteranceBuffer.Status.CLOCK_REVERSED -> {
-                                failure = "PRODUCT_VOICE_CLOCK_REVERSED"
-                                break
-                            }
-                            else -> Unit
-                        }
                         val count = audio.read(chunk, 0, chunk.size, AudioRecord.READ_NON_BLOCKING)
                         if (count < 0 || count % 2 != 0) {
                             failure = "AUDIO_READ_FAILED"
                             break
                         }
                         peak.accept(chunk, count)
-                        val status = utterance.append(chunk, count, now())
+                        if (stopped.get() != null || consume(chunk, count, now())) break
                         chunk.fill(0)
-                        if (count > 0 && utterance.pcm != null && stopped.get() == null) onAudio(utterance)
-                        when (status) {
-                            ProductUtteranceBuffer.Status.OBSERVED -> break
-                            ProductUtteranceBuffer.Status.TRUNCATED -> {
-                                failure = ProductVoiceSession.TRUNCATED
-                                break
-                            }
-                            ProductUtteranceBuffer.Status.CLOCK_REVERSED -> {
-                                failure = "PRODUCT_VOICE_CLOCK_REVERSED"
-                                break
-                            }
-                            else -> delay(10)
-                        }
+                        delay(10)
                     }
                 }
             }

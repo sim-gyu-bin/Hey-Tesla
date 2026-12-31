@@ -74,7 +74,7 @@ class VehicleVinUiDeviceTest {
         }
     }
 
-    private fun openVehicleSettings() { clickText("설정"); clickText("차량 · Fleet API") }
+    private fun openVehicleSettings() { clickText("설정"); clickText("차량") }
     private fun openEditor(host: VehicleVinUiTestHost) {
         clickText(if (host.runtime.state.value.vehicleVin.status == VehicleVinStatus.READY) "등록 VIN 변경" else "공통 VIN 등록")
     }
