@@ -166,7 +166,41 @@ class HybridFrunkTest {
         }
     }
 
-    private class Peer(private val sleep: Int) : BleLink {
+    @Test fun asleepWithOmittedFrontTagOrOmittedClosuresSendsOneAction() = runBlocking {
+        for (front in listOf(0, null)) {
+            Peer(sleep = 2, front = front).use { peer ->
+                TeslaBleKeySession(peer, peer.client, "0".repeat(17)) { 1000L }.use { session ->
+                    val body = session.status()
+                    assertEquals(0, body.front)
+                    val result = peer.attempt.authorize(body, session::drive, session::open)
+                    assertTrue(result is FrunkCommandResult.Acknowledged)
+                    assertEquals("asleep", result.diagnostic.snapshot?.onlineState)
+                    assertEquals(1, peer.hellos)
+                    assertEquals(1, peer.actions)
+                }
+            }
+        }
+    }
+
+    @Test fun nonClosedFrontOrEmptyVehicleStatusNeverSendsAnAction() = runBlocking {
+        for (front in listOf(1, 2, 3, 4, 5, 6, 7, null)) {
+            val reason = when (front) {
+                1, 2, 5 -> "FRUNK_ALREADY_OPEN"
+                null -> "DRIVE_STATE_UNAVAILABLE" // 빈 VehicleStatus: 절전 상태도 생략됨
+                else -> "VEHICLE_STATE_UNAVAILABLE"
+            }
+            Peer(sleep = if (front == null) 0 else 2, front = front).use { peer ->
+                TeslaBleKeySession(peer, peer.client, "0".repeat(17)) { 1000L }.use { session ->
+                    val result = peer.attempt.authorize(session.status(), session::drive, session::open)
+                    assertTrue(result is FrunkCommandResult.Blocked)
+                    assertEquals(reason, result.diagnostic.reason)
+                    assertEquals(0, peer.actions)
+                }
+            }
+        }
+    }
+
+    private class Peer(private val sleep: Int, private val front: Int? = 0) : BleLink {
         val attempt = BleAttempt({ 1000L }, { true })
         val queue = ArrayDeque<ByteArray>()
         var actions = 0
@@ -197,9 +231,11 @@ class HybridFrunkTest {
                 }
                 else -> {
                     assertTrue(decryptRequest(request).hasInformationRequest())
-                    val status = Vcsec.VehicleStatus.newBuilder().setVehicleSleepStatusValue(sleep).build().toByteArray() +
-                        byteArrayOf(10, 2, 48, 0)
-                    byteArrayOf(10, status.size.toByte()) + status
+                    val status = Vcsec.VehicleStatus.newBuilder().setVehicleSleepStatusValue(sleep)
+                    if (front != null) {
+                        status.setClosureStatuses(Vcsec.ClosureStatuses.newBuilder().setFrontTrunkValue(front))
+                    }
+                    Vcsec.FromVCSECMessage.newBuilder().setVehicleStatus(status).build().toByteArray()
                 }
             }
             queue.add(encryptResponse(request, reply, ++count).toByteArray())

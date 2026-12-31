@@ -23,9 +23,9 @@ internal class TeslaBleKeySession(
             require(!response.hasNominalError())
             if (!response.hasVehicleStatus()) return@exchange null
             val status = response.vehicleStatus
-            // SDK의 proto3 getter는 미수신도 CLOSED(0)로 보인다. wire에 실제로 실린 값만 인정한다.
-            val front = field(bytes, 1)?.let { field(it, 1) }?.let { scalar(it, 6) }
-            Body(status.vehicleSleepStatusValue, front?.takeIf { it in 0L..6L }?.toInt(), now())
+            // proto3는 CLOSED(0)일 때 frontTrunk 태그를 생략한다.
+            val front = status.closureStatuses.frontTrunkValue.takeIf { it in 0..6 }
+            Body(status.vehicleSleepStatusValue, front, now())
         }
     }
 
