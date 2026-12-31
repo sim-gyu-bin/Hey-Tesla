@@ -32,7 +32,9 @@ internal object SpeechCommandParser {
         "아니", "취소", "말고", "열지", "닫", "잠깐", "그만", "안돼", "안되", "마", "트렁크",
         "충전구", "열려", "열렸", "열었", "까", "니", "나요", "는데", "라고", "했", "?", "？",
     )
-    private val opening = Regex("프렁크(?:를좀|를|좀|한번)?(?:열어줘요|열어줘|열어주세요|열어주라|열어라|열어|열자)")
+    private val opening = Regex(
+        "(?:프렁크|브렁크|후렁크|프랑크|프렁코)(?:를좀|를|좀|한번)?(?:열어줘요|열어줘|열어주세요|열어주라|열어라|열어|열자)"
+    )
 
     fun containsForbidden(normalized: String) = forbidden.any(normalized::contains)
 

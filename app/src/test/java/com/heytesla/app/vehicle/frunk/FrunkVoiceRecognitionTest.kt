@@ -14,10 +14,12 @@ class FrunkVoiceRecognitionTest {
             gate.command(100, SpeechTrialMode.DIRECT_MIC, true, alternatives.toList(), null)
             return gate
         }
-        assertEquals(FrunkVoicePolicy.Phase.ACCEPTED, command("안녕자동차 프렁크 열어 줘!").phase)
+        for (sentence in listOf("안녕자동차 프렁크 열어 줘!", "안녕 자동차 브렁크 열어줘", "안녕 자동차 프랑크 열어줘")) {
+            assertEquals(sentence, FrunkVoicePolicy.Phase.ACCEPTED, command(sentence).phase)
+        }
         for (sentence in listOf(SpeechCommandPhrases.displaySentence, "안녕 자동차 트렁크 열어줘",
-            "안녕 자동차 브렁크 열어줘", "안녕 자동차 프랑크 열어줘", "안녕 자동차 프렁크 열어줘요 아니")) {
-            assertEquals("FRUNK_VOICE_GRAMMAR_BLOCKED", command(sentence).reason)
+            "안녕 자동차 충전구 열어줘", "안녕 자동차 크렁크 열어줘", "안녕 자동차 프렁크 열어줘요 아니")) {
+            assertEquals(sentence, "FRUNK_VOICE_GRAMMAR_BLOCKED", command(sentence).reason)
         }
         assertEquals(FrunkVoicePolicy.Phase.ACCEPTED, command("음 안녕 자동차 프렁크를 좀 열어주세요").phase)
         assertEquals("FRUNK_VOICE_GRAMMAR_BLOCKED", command(custom.displaySentence, "트렁크 열어줘").reason)

@@ -71,7 +71,7 @@ class GeminiLiveStreamTest {
 
     @Test fun handshakeBeforeAudioAndCustomWakeRequired() = runBlocking {
         val socket = Socket(auto = false)
-        val phrases = SpeechCommandPhraseSet("헤이 테슬라", "프렁크 열어줘")
+        val phrases = SpeechCommandPhraseSet("안녕 자동차", "프렁크 열어줘")
         val stream = GeminiLiveStream(phrases, { now }, socket)
         val ready = async(start = CoroutineStart.UNDISPATCHED) { stream.connect(read) { true } }
         assertFalse(stream.consume(pcm, pcm.size, now))
@@ -83,7 +83,8 @@ class GeminiLiveStreamTest {
         val transcription = setup.getJSONObject("inputAudioTranscription")
         assertEquals("ko-KR", transcription.getJSONArray("languageCodes").getString(0))
         val words = transcription.getJSONArray("customVocabulary")
-        assertEquals(listOf("프렁크", "트렁크", "테슬라", "충전구", "헤이"), (0 until words.length()).map(words::getString))
+        assertEquals(listOf("프렁크", "프렁크 열어줘", "프렁크 열어", "안녕", "자동차"),
+            (0 until words.length()).map(words::getString))
         val vad = setup.getJSONObject("realtimeInputConfig").getJSONObject("automaticActivityDetection")
         assertFalse(vad.getBoolean("disabled"))
         assertEquals("START_SENSITIVITY_HIGH", vad.getString("startOfSpeechSensitivity"))
@@ -93,7 +94,7 @@ class GeminiLiveStreamTest {
         assertEquals(1, socket.audioPackets)
         socket.final("프렁크 열어줘"); now += 1500
         assertFalse(stream.consume(pcm, 0, now))
-        socket.final("헤이 테슬라 프렁크 열어줘", false); now += 3999
+        socket.final(phrases.displaySentence, false); now += 3999
         assertFalse(stream.consume(pcm, 0, now))
         assertTrue(stream.consume(pcm, 0, ++now))
         assertEquals(phrases.displaySentence, stream.acceptedTurn?.text)
@@ -191,6 +192,15 @@ class GeminiLiveStreamTest {
     private suspend fun listening(socket: Socket) = GeminiLiveStream(SpeechCommandPhrases, { now }, socket).apply {
         assertTrue(connect(read) { true })
         assertFalse(consume(pcm, pcm.size, now))
+    }
+
+    @Test fun defaultVocabularyHintsOnlyFrunkCommands() = runBlocking {
+        val socket = Socket()
+        listening(socket).use {
+            val words = socket.setup.getJSONObject("inputAudioTranscription").getJSONArray("customVocabulary")
+            assertEquals(listOf("프렁크", "프렁크 열어줘", "프렁크 열어"),
+                (0 until words.length()).map(words::getString))
+        }
     }
 
     @Test fun generationCompleteAcceptsImmediatelyAndStopsSendingAudio() = runBlocking {

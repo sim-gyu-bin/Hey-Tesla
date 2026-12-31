@@ -72,18 +72,18 @@ class FrunkVoicePolicyTest {
         }
     }
 
-    @Test fun anyExactHypothesisMatchesButItsOwnObservedScoreDecides() {
+    @Test fun firstMatchingHypothesisUsesItsOwnObservedScore() {
         val lower = policy()
         assertTrue(lower.command(1_000, SpeechTrialMode.DIRECT_MIC, true,
             listOf("브렁크 열어 줘", "프렁크 열어 줘"), floatArrayOf(0f, 0f)))
         assertNull(lower.acceptedConfidence)
         val scored = policy()
         assertFalse(scored.command(1_000, SpeechTrialMode.DIRECT_MIC, true,
-            listOf("브렁크 열어 줘", "프렁크 열어 줘"), floatArrayOf(0.99f, 0.5f)))
+            listOf("브렁그 열어 줘", "프렁크 열어 줘"), floatArrayOf(0.99f, 0.5f)))
         assertEquals("FRUNK_VOICE_CONFIDENCE_BLOCKED", scored.reason)
         val passing = policy()
         assertTrue(passing.command(1_000, SpeechTrialMode.DIRECT_MIC, true,
-            listOf("브렁크 열어 줘", "프렁크 열어 줘"), floatArrayOf(0.5f, 0.9f)))
+            listOf("브렁크 열어 줘", "프렁크 열어 줘"), floatArrayOf(0.9f, 0.95f)))
         assertEquals(0.9f, passing.acceptedConfidence)
     }
 
@@ -122,9 +122,19 @@ class FrunkVoicePolicyTest {
         }
     }
 
+    @Test fun frunkVariantsStillRequireCleanupBeforeDispatch() {
+        for (text in listOf("프렁크 열어", "프렁크 열어줘", "브렁크 열어줘", "후렁크 열어",
+            "프랑크 열어줘", "프렁코 열어줘")) {
+            val gate = policy()
+            assertTrue(text, command(gate, text = text))
+            assertFalse(text, gate.takeForDispatch(1_001, inputReleased = false, cleanupConfirmed = true))
+        }
+    }
+
     @Test fun fullGrammarRejectsNegationRecallExtraWordsAndConfirmation() {
         listOf("헤이 테슬라 프렁크 열어줘", "아까 프렁크 열어줘", "프렁크 열지 마",
-            "트렁크 열어줘", "프렁크 열어줘 아니", "프렁크 열어줘 취소", "프렁크 열어줘요 라고 했어",
+            "트렁크 열어줘", "트렁크 열어", "충전구 열어줘", "브렁크 열지마", "프렁크 열렸어",
+            "프렁크 열어줘 아니", "프렁크 열어줘 취소", "프렁크 열어줘요 라고 했어",
             "확인", "네", "확인해", "확인 취소", "확인하지 마", "아까 확인", "열어줘", "").forEach { text ->
             val gate = policy()
             assertFalse(command(gate, text = text))

@@ -61,6 +61,18 @@ class SpeechCommandDecisionTest {
         }
     }
 
+    @Test fun onlyListedFrunkVariantsCanBeOpeningCandidates() {
+        val accepted = SpeechCommandDecision.FRUNK_OPEN_CANDIDATE
+        for (text in listOf("프렁크 열어", "프렁크 열어줘", "브렁크 열어줘", "후렁크 열어",
+            "프랑크 열어줘", "프렁코 열어줘")) {
+            assertEquals(text, accepted, SpeechCommandParser.decide(text))
+        }
+        for (text in listOf("트렁크 열어줘", "트렁크 열어", "충전구 열어줘", "브렁크 열지마",
+            "프렁크 열렸어", "프렁코 열어줘 아니", "후렁크 열어?")) {
+            assertNotEquals(text, accepted, SpeechCommandParser.decide(text))
+        }
+    }
+
     @Test fun withoutWakeRejectsUnrelatedOrIncompleteSpeech() {
         assertEquals(SpeechCommandDecision.FRUNK_OPEN_CANDIDATE, SpeechCommandParser.decide("프렁크열어줘"))
         assertEquals(SpeechCommandDecision.COMMAND_CANCELED, SpeechCommandParser.decide("프렁크 열지 마"))

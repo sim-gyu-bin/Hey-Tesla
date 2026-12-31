@@ -77,8 +77,10 @@ internal class GeminiLiveStream(
 
     @Synchronized override fun onOpen(webSocket: WebSocket, response: Response) {
         if (closed) return
-        val words = linkedSetOf("프렁크", "트렁크", "테슬라", "충전구")
-        words.addAll(phrases.displayWakeWord.split(' ').filter(String::isNotBlank))
+        val words = linkedSetOf("프렁크", "프렁크 열어줘", "프렁크 열어")
+        if (phrases.displayWakeWord.isNotBlank()) {
+            words.addAll(phrases.displayWakeWord.split(' ').filter(String::isNotBlank))
+        }
         val config = JSONObject().put("model", "models/gemini-transcribe-live-1")
             .put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("TEXT")))
             .put("inputAudioTranscription", JSONObject().put("languageCodes", JSONArray().put("ko-KR"))
