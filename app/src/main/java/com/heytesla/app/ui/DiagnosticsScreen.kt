@@ -1,6 +1,11 @@
 package com.heytesla.app.ui
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Intent
+import android.os.PersistableBundle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,10 +35,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -43,10 +50,13 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.core.content.FileProvider
+import com.heytesla.app.BuildConfig
 import com.heytesla.app.DiagnosticState
 import com.heytesla.app.diagnostics.DiagnosticCommandResult
 import com.heytesla.app.speech.product.VoiceEngine
 import com.heytesla.app.speech.product.VoiceKeyStatus
+import com.heytesla.app.logging.DiagnosticLogExporter
 import com.heytesla.app.logging.FieldLogFailureCode
 import com.heytesla.app.logging.FieldLogHealth
 import com.heytesla.app.logging.FieldLogStatus
@@ -61,6 +71,10 @@ import com.heytesla.app.speech.SpeechTrialStatus
 import com.heytesla.app.speech.SttTranscript
 import com.heytesla.app.vehicle.key.VehicleVinStatus
 import java.util.Locale
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal enum class DiagnosticJob(val title: String) {
     SPEECH("음성 인식 시험"),
@@ -613,6 +627,7 @@ private fun EventDiagnostics(state: DiagnosticState, actions: AppActions) {
         onClick = actions.refresh,
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
     ) { Text("상태 새로고침") }
+    DiagnosticExportActions()
     AppSection("결과") {
         Text(if (state.events.isEmpty()) "표시할 RAM 이벤트가 없습니다." else "최근 비민감 이벤트 ${state.events.size}건")
         DetailRow("이번 프로세스 확정 기록", "${status.written}건")
@@ -643,6 +658,93 @@ private fun EventDiagnostics(state: DiagnosticState, actions: AppActions) {
         DetailRow("크기 / 상한", "${mebibytes(status.fileBytes)} / ${mebibytes(status.limitBytes)}")
         DetailRow("대기 기록", "${status.pending}건")
         DetailRow("거부 코드", "${status.rejected}건")
+    }
+}
+
+@Composable
+private fun DiagnosticExportActions() {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<String?>(null) }
+    var failed by remember { mutableStateOf(false) }
+
+    fun export(share: Boolean) {
+        if (busy || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        busy = true
+        result = null
+        failed = false
+        scope.launch {
+            try {
+                val exporter = DiagnosticLogExporter(context.noBackupFilesDir, context.cacheDir,
+                    "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+                if (share) {
+                    val zip = withContext(Dispatchers.IO) { exporter.exportZip() }
+                    if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@launch
+                    if (zip == null) {
+                        result = "내보낼 로그가 없습니다."
+                    } else {
+                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", zip)
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "application/zip"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            clipData = ClipData.newRawUri("Hey Tesla 로그", uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(Intent.createChooser(send, "로그 ZIP 공유"))
+                        result = "공유 화면을 열었습니다."
+                    }
+                } else {
+                    val text = withContext(Dispatchers.IO) { exporter.buildSummaryText() }
+                    if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@launch
+                    if (text == null) {
+                        result = "복사할 요약이 없습니다."
+                    } else {
+                        val clipboard = checkNotNull(context.getSystemService(ClipboardManager::class.java))
+                        val clip = ClipData.newPlainText("Hey Tesla 진단 요약", text)
+                        clip.description.extras = PersistableBundle().apply {
+                            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                        }
+                        clipboard.setPrimaryClip(clip)
+                        result = "최근 요약을 클립보드에 복사했습니다."
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: java.io.IOException) {
+                failed = true
+                result = "진단 파일을 읽거나 ZIP을 저장하지 못했습니다."
+            } catch (_: SecurityException) {
+                failed = true
+                result = "Android가 파일 또는 클립보드 접근을 차단했습니다."
+            } catch (_: RuntimeException) {
+                failed = true
+                result = if (share) "공유 화면을 열지 못했습니다." else "클립보드에 복사하지 못했습니다."
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    AppSection("로그 내보내기") {
+        Text(
+            "최근 이벤트·음성 인식 결과·진단 녹음을 묶어 공유합니다. 저장된 API 키·차량 키·VIN은 포함하지 않습니다.",
+            style = MaterialTheme.typography.bodySmall,
+            color = SecondaryText,
+        )
+        Text("인식 문장과 녹음에는 주변 대화가 포함될 수 있습니다. 공유 대상을 확인해 주세요.",
+            style = MaterialTheme.typography.bodySmall, color = SecondaryText)
+        OutlinedButton(onClick = { export(true) }, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) {
+            Text("로그 ZIP 공유")
+        }
+        OutlinedButton(onClick = { export(false) }, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) {
+            Text("최근 요약 복사")
+        }
+        (if (busy) "진단 파일 확인 중…" else result)?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall,
+                color = if (failed) MaterialTheme.colorScheme.error else SecondaryText)
+        }
     }
 }
 
